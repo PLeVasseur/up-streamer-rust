@@ -1,0 +1,429 @@
+-- SPDX-License-Identifier: Apache-2.0
+import UpStreamerCore.Proofs.Common
+
+/-!
+# Refinement of `up_streamer_core::carrier` against `UPProtocol.Execution.Streamer` (Carrier.lean)
+
+Payload size, header width, expiry, metadata reuse and egress placement of a carrier
+description agree with `Payload.size`, `headerWidth`, `expiry`, `useRaw`, `metadataOK` and
+`transfer` of every frame the description faithfully describes.
+-/
+
+/- Style linters only; `--wfail` keeps every other warning fatal. -/
+set_option linter.unusedSimpArgs false
+set_option linter.unusedTactic false
+set_option linter.unreachableTactic false
+set_option linter.unnecessarySeqFocus false
+
+open Aeneas Aeneas.Std Result
+open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
+open UpStreamerCore
+
+namespace UpStreamerCoreProofs
+
+/-! ## Spec facts -/
+
+theorem width_bounds (f : Frame) : 5 ≤ width f ∧ width f ≤ 12 := by
+  unfold width
+  refine ⟨Nat.le_add_right _ _, ?_⟩
+  generalize hl : (List.count true _ : Nat) = n
+  have : n ≤ 7 := hl ▸ le_trans List.count_le_length (le_of_eq rfl)
+  omega
+
+theorem u32_bne_val (x y : Std.U32) : (x != y) = (x.val != y.val) := by
+  by_cases h : x = y
+  · subst h; simp
+  · have : x.val ≠ y.val := fun hv => h (UScalar.eq_of_val_eq hv)
+    rw [bne_iff_ne.mpr h, bne_iff_ne.mpr this]
+
+@[simp] theorem isClaimed_ite (b : Bool) :
+    isClaimed (if b then .Claimed else .Unclaimed) = b := by cases b <;> rfl
+
+@[simp] theorem isConverted_ite (b : Bool) :
+    isConverted (if b then .Reused else .Converted) = !b := by cases b <;> rfl
+
+/-! ## Models of the extracted functions -/
+
+/-- Whether a sound specified conversion exists. -/
+def soundConversion (c : carrier.OpaqueCarrier) : Bool :=
+  match c.evidence.conversion with
+  | .Absent => false
+  | .Present d _ => isExact d
+
+/-- Model of `reuses_metadata`. -/
+def reusesModel (c : carrier.OpaqueCarrier) : Bool :=
+  isEligible c.evidence.reuse &&
+    ((isExact c.evidence.raw_decoding && !isChanged c.evidence.raw_coverage) ||
+      (!soundConversion c && isExact c.evidence.raw_decoding))
+
+/-- Model of `expiry`. -/
+def expiryModel (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
+    Option forwarding.StreamerError :=
+  if c.header.ttl_ms.val = 0 then none
+  else match wall with
+    | none => some .ClockUnreadable
+    | some now =>
+      if c.header.id_high.val / 65536 + c.header.ttl_ms.val < now.val then some .Expired else none
+
+/-- Payload presence. -/
+def presentModel : carrier.CarrierBody → Bool
+  | .Absent => false
+  | _ => true
+
+/-! ## Body -/
+
+/-- Model of `CarrierBody::size`. -/
+def bodySize : carrier.CarrierBody → Std.U64
+  | .Absent => 0#u64
+  | .Serialized _ l => l
+  | .Loaned _ x _ => x
+
+theorem CarrierBody_size_eq (b : carrier.CarrierBody) :
+    carrier.CarrierBody.impl.size b = ok (bodySize b) := by
+  cases b <;> rfl
+
+theorem CarrierBody_size_spec (b : carrier.CarrierBody) (p : Payload) (h : BodyMatches b p) :
+    ∃ n, carrier.CarrierBody.impl.size b = ok n ∧ n.val = p.size := by
+  cases h with
+  | absent => exact ⟨0#u64, rfl, rfl⟩
+  | serialized e l bs hl => exact ⟨l, rfl, by simp [Payload.size, hl]⟩
+  | loaned n x i s => exact ⟨x, rfl, rfl⟩
+
+theorem CarrierBody_size_total (b : carrier.CarrierBody) :
+    ∃ n, carrier.CarrierBody.impl.size b = ok n := ⟨_, CarrierBody_size_eq b⟩
+
+theorem CarrierBody_is_present_eq (b : carrier.CarrierBody) :
+    carrier.CarrierBody.impl.is_present b = ok (presentModel b) := by
+  cases b <;> simp [carrier.CarrierBody.impl.is_present, presentModel]
+
+theorem CarrierBody_is_present_spec (b : carrier.CarrierBody) (p : Payload) (h : BodyMatches b p) :
+    carrier.CarrierBody.impl.is_present b = ok (p != .absent) := by
+  rw [CarrierBody_is_present_eq]
+  cases h <;> rfl
+
+theorem CarrierBody_is_present_total (b : carrier.CarrierBody) :
+    ∃ v, carrier.CarrierBody.impl.is_present b = ok v := ⟨_, CarrierBody_is_present_eq b⟩
+
+/-! ## Construction and accessors -/
+
+theorem OpaqueCarrier_new_eq (h : carrier.CarrierHeader) (b : carrier.CarrierBody)
+    (e : carrier.MetadataEvidence) :
+    carrier.OpaqueCarrier.impl.new h b e =
+      ok (if 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 then .Ok ⟨h, b, e⟩ else .Err .Malformed) := by
+  unfold carrier.OpaqueCarrier.impl.new
+  simp only [global_simps]
+  by_cases h1 : h.fields.val < 5
+  · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12) := by omega
+    simp [UScalar.lt_equiv, h1, this]
+  · by_cases h2 : 12 < h.fields.val
+    · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12) := by omega
+      simp [UScalar.lt_equiv, h1, h2, this]
+    · have : 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 := by omega
+      simp [UScalar.lt_equiv, h1, h2, this]
+
+/-- Every faithful description of a spec frame is accepted unchanged (spec widths lie in
+`5..12`); `OpaqueCarrier_new_eq` shows only other widths are refused as `malformed`. -/
+theorem OpaqueCarrier_new_spec (f : Frame)
+    (h : carrier.CarrierHeader) (b : carrier.CarrierBody) (e : carrier.MetadataEvidence)
+    (hw : h.fields.val = width f) :
+    carrier.OpaqueCarrier.impl.new h b e = ok (.Ok ⟨h, b, e⟩) := by
+  have := width_bounds f
+  rw [OpaqueCarrier_new_eq]
+  simp [hw, this.1, this.2]
+
+theorem OpaqueCarrier_new_total (h : carrier.CarrierHeader) (b : carrier.CarrierBody)
+    (e : carrier.MetadataEvidence) : ∃ v, carrier.OpaqueCarrier.impl.new h b e = ok v :=
+  ⟨_, OpaqueCarrier_new_eq h b e⟩
+
+theorem OpaqueCarrier_source_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    carrier.OpaqueCarrier.impl.source c = ok (key f.source) := by
+  simp [carrier.OpaqueCarrier.impl.source, hc.source]
+
+theorem OpaqueCarrier_source_total (c : carrier.OpaqueCarrier) :
+    ∃ v, carrier.OpaqueCarrier.impl.source c = ok v := ⟨_, rfl⟩
+
+theorem OpaqueCarrier_body_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    ∃ b, carrier.OpaqueCarrier.impl.body c = ok b ∧ BodyMatches b f.payload :=
+  ⟨c.payload, rfl, hc.body⟩
+
+theorem OpaqueCarrier_body_total (c : carrier.OpaqueCarrier) :
+    ∃ v, carrier.OpaqueCarrier.impl.body c = ok v := ⟨_, rfl⟩
+
+theorem created_ms_eq (c : carrier.OpaqueCarrier) :
+    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = c.header.id_high.val / 65536 := by
+  unfold carrier.OpaqueCarrier.impl.created_ms
+  have := UScalar.div_spec c.header.id_high (y := carrier.CREATED_DIVISOR) (by simp [global_simps])
+  simpa [global_simps] using this
+
+theorem OpaqueCarrier_created_ms_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = f.id.created := by
+  obtain ⟨v, hv, hval⟩ := created_ms_eq c
+  exact ⟨v, hv, by rw [hval, hc.high]; rfl⟩
+
+theorem OpaqueCarrier_created_ms_total (c : carrier.OpaqueCarrier) :
+    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v := by
+  obtain ⟨v, hv, _⟩ := created_ms_eq c; exact ⟨v, hv⟩
+
+theorem OpaqueCarrier_header_width_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    ∃ w, carrier.OpaqueCarrier.impl.header_width c = ok w ∧ w.val = headerWidth f := by
+  have hb := width_bounds f
+  have hf := hc.fields
+  unfold carrier.OpaqueCarrier.impl.header_width headerWidth
+  have hp := hc.body
+  generalize c.payload = b at hp ⊢
+  generalize f.payload = p at hp ⊢
+  cases hp with
+  | absent => exact ⟨_, rfl, by simp [hf]⟩
+  | serialized e l bs _ => exact ⟨_, rfl, by simp [hf]⟩
+  | loaned n x i s =>
+    refine ⟨_, rfl, ?_⟩
+    rw [u8_saturating_add_exact _ _ (by simp; omega)]
+    simp [hf]
+
+theorem OpaqueCarrier_header_width_total (c : carrier.OpaqueCarrier) :
+    ∃ w, carrier.OpaqueCarrier.impl.header_width c = ok w := by
+  unfold carrier.OpaqueCarrier.impl.header_width
+  cases c.payload <;> exact ⟨_, rfl⟩
+
+/-! ## Expiry -/
+
+theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
+    carrier.OpaqueCarrier.impl.expiry c wall = ok (expiryModel c wall) := by
+  obtain ⟨v, hv, hval⟩ := created_ms_eq c
+  unfold carrier.OpaqueCarrier.impl.expiry expiryModel
+  by_cases h0 : c.header.ttl_ms.val = 0
+  · have : c.header.ttl_ms = 0#u32 := UScalar.eq_of_val_eq (by simpa using h0)
+    simp [this]
+  · have hne : c.header.ttl_ms ≠ 0#u32 := fun h => h0 (by simp [h])
+    cases wall with
+    | none => simp [hne, h0]
+    | some now =>
+      have hcast : (UScalar.cast UScalarTy.U64 c.header.ttl_ms).val = c.header.ttl_ms.val :=
+        UScalar.cast_val_mod_pow_greater_numBits_eq _ _ (by simp [UScalarTy.numBits])
+      have hhi := c.header.id_high.hBounds
+      have htt := c.header.ttl_ms.hBounds
+      have hsum := u64_saturating_add_exact v (UScalar.cast UScalarTy.U64 c.header.ttl_ms)
+        (by rw [hval, hcast]; simp only [UScalarTy.numBits] at hhi htt ⊢; omega)
+      rw [hval, hcast] at hsum
+      simp only [hne, ite_false, h0, hv, lift, bind_ok, gt_iff_lt, UScalar.lt_equiv, hsum]
+      split <;> rfl
+
+theorem expiry_refines (key : Uri → Std.U64) (r : Route) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
+    CauseRefines (expiryModel c wall) (expiry f (wall.map (·.val))) := by
+  have httl := hc.ttl
+  have hhigh := hc.high
+  unfold expiryModel expiry CauseRefines
+  have hz : (f.ttl == 0) = decide (c.header.ttl_ms.val = 0) := by
+    rw [httl]
+    have : f.ttl = 0 ↔ f.ttl.toNat = 0 := ⟨fun h => by simp [h], fun h => UInt32.toNat_inj.mp h⟩
+    cases h : f.ttl == 0 <;> simp_all
+  rw [hz]
+  by_cases h0 : c.header.ttl_ms.val = 0
+  · simp [h0]
+  · cases wall with
+    | none => simp [h0, absCause]
+    | some now =>
+      simp only [h0, decide_false, Bool.false_eq_true, ite_false, Option.map_some, Id.created, hhigh, httl]
+      split <;> rename_i hlt <;> simp [absCause, hlt]
+
+theorem OpaqueCarrier_expiry_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
+    ∃ o, carrier.OpaqueCarrier.impl.expiry c wall = ok o ∧ CauseRefines o (expiry f (wall.map (·.val))) :=
+  ⟨_, expiry_eq c wall, expiry_refines key r f c hc wall⟩
+
+theorem OpaqueCarrier_expiry_total (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
+    ∃ o, carrier.OpaqueCarrier.impl.expiry c wall = ok o := ⟨_, expiry_eq c wall⟩
+
+/-! ## Header accessors used by admission -/
+
+theorem token_length_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.token_length c = ok c.header.token_length := rfl
+
+theorem has_valid_envelope_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.has_valid_envelope c = ok (isValid c.header.envelope) := by
+  unfold carrier.OpaqueCarrier.impl.has_valid_envelope; cases c.header.envelope <;> rfl
+
+theorem fields_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.fields c = ok c.header.fields := rfl
+
+/-! ## Metadata decision -/
+
+theorem has_sound_conversion_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.has_sound_conversion c = ok (soundConversion c) := by
+  unfold carrier.OpaqueCarrier.impl.has_sound_conversion soundConversion
+  rcases c.evidence.conversion with _ | ⟨d, _⟩
+  · rfl
+  · cases d <;> rfl
+
+theorem reuses_metadata_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.reuses_metadata c = ok (reusesModel c) := by
+  obtain ⟨h, b, ⟨reuse, raw, cov, conv, decl, claim, lay⟩⟩ := c
+  unfold carrier.OpaqueCarrier.impl.reuses_metadata reusesModel
+  cases reuse <;> cases raw <;> cases cov <;>
+    simp [has_sound_conversion_eq, soundConversion, isEligible, isExact, isChanged] <;>
+    (rcases conv with _ | ⟨d, _⟩ <;> try cases d) <;> rfl
+
+theorem metadata_supported_eq (c : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.impl.metadata_supported c = ok (reusesModel c || soundConversion c) := by
+  unfold carrier.OpaqueCarrier.impl.metadata_supported
+  rw [reuses_metadata_eq]
+  cases hr : reusesModel c <;> simp [has_sound_conversion_eq]
+
+theorem soundConversion_refines (r : Route) (f : Frame) (c : carrier.OpaqueCarrier)
+    (h : ConversionMatches r f c.evidence.conversion f.metadata.conversion) :
+    soundConversion c = f.metadata.conversion.any (conversionSound r.semantics r f) := by
+  unfold soundConversion
+  generalize c.evidence.conversion = ev at h ⊢
+  generalize f.metadata.conversion = out at h ⊢
+  cases h with
+  | absent => rfl
+  | present d cov o hd _ => simpa using hd
+
+theorem reusesModel_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    reusesModel c = useRaw r.semantics r f := by
+  unfold reusesModel useRaw reuseSound
+  rw [hc.reuse, soundConversion_refines r f c hc.conversion, hc.rawChanged]
+  have hx := hc.rawExact
+  unfold conversionSound at hx ⊢
+  rw [hx]
+
+theorem metadata_supported_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    (reusesModel c || soundConversion c) = metadataOK r.semantics r f := by
+  unfold metadataOK
+  rw [reusesModel_refines key r f c hc, soundConversion_refines r f c hc.conversion]
+
+/-! ## Egress placement -/
+
+/-- Model of `placement`. -/
+def placementModel (c : carrier.OpaqueCarrier) (egress : carrier.CarrierLeg)
+    (access : carrier.LoanAccess) (layout : Std.U32) : carrier.CarrierPlacement :=
+  let reuse := reusesModel c
+  let covered : carrier.CoverageChange :=
+    if reuse then c.evidence.raw_coverage
+    else match c.evidence.conversion with
+      | .Absent => .Changed
+      | .Present _ cov => cov
+  let claimed := isClaimed c.evidence.claim && (reuse || !isChanged c.evidence.declared_change) &&
+    !isChanged covered
+  { layout := layout
+    metadata := if reuse then .Reused else .Converted
+    rebuilt := c.evidence.layout != layout
+    claim := if claimed then .Claimed else .Unclaimed
+    read_access := match c.payload with | .Loaned .. => some access | _ => none
+    destination := egress
+    copies := if (match egress with | .Slot => true | .Bytes => false) && presentModel c.payload
+      then 1#u8 else 0#u8 }
+
+theorem placement_eq (c : carrier.OpaqueCarrier) (egress : carrier.CarrierLeg)
+    (access : carrier.LoanAccess) (layout : Std.U32) :
+    carrier.OpaqueCarrier.impl.placement c egress access layout =
+      ok (placementModel c egress access layout) := by
+  unfold carrier.OpaqueCarrier.impl.placement placementModel
+  rw [reuses_metadata_eq]
+  obtain ⟨h, b, ⟨reuse, raw, cov, conv, decl, claim, lay⟩⟩ := c
+  simp only []
+  generalize reusesModel _ = ru
+  cases ru <;> cases cov <;> cases decl <;> cases claim <;>
+    (rcases conv with _ | ⟨d, cc⟩ <;> try cases cc) <;> cases b <;> cases egress <;>
+    simp [CarrierBody_is_present_eq, presentModel, isClaimed, isChanged]
+
+theorem placement_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (egress : carrier.CarrierLeg)
+    (access : carrier.LoanAccess) (layout : Std.U32)
+    (hegress : absLeg egress = r.egress) (haccess : absAccess access = r.nativePath)
+    (hlayout : layout.val = r.outputLayout) (hok : metadataOK r.semantics r f = true) :
+    PlacementMatches (placementModel c egress access layout) (transfer r f) := by
+  have hru := reusesModel_refines key r f c hc
+  have hsc := soundConversion_refines r f c hc.conversion
+  have hok' := hok
+  rw [← metadata_supported_refines key r f c hc] at hok'
+  unfold transfer transferUnder placementModel
+  constructor
+  · simp [hlayout]
+  · simp only [hru, isConverted_ite]
+  · simp only [← hc.layout, ← hlayout, u32_bne_val]
+  · simp only [isClaimed_ite, hru, hc.claim]
+    cases hu : useRaw r.semantics r f
+    · rw [hu] at hru
+      simp only [hru, Bool.false_or] at hok'
+      have hconv := hc.conversion
+      generalize hev : c.evidence.conversion = ev at hconv hok'
+      generalize hout : f.metadata.conversion = out at hconv
+      cases hconv with
+      | absent => simp [soundConversion, hev] at hok'
+      | present d cov o _ hcov =>
+        simp [hcov, hc.declared, Option.getD]
+    · simp [hc.rawChanged]
+  · have hp := hc.body
+    generalize c.payload = b at hp ⊢
+    generalize f.payload = p at hp ⊢
+    cases hp <;> simp [haccess]
+  · exact hegress
+  · have hp := hc.body
+    generalize c.payload = b at hp ⊢
+    generalize f.payload = p at hp ⊢
+    rw [← hegress]
+    cases hp <;> cases egress <;> simp [absLeg, presentModel]
+  · rfl
+
+/-! ## Equality and cloning -/
+
+theorem CarrierLeg_eq_spec (a b : carrier.CarrierLeg) :
+    ∃ v, carrier.CarrierLeg.Insts.CoreCmpPartialEqCarrierLeg.eq a b = ok v ∧ (v = true ↔ a = b) := by
+  cases a <;> cases b <;> simp [carrier.CarrierLeg.Insts.CoreCmpPartialEqCarrierLeg.eq]
+
+theorem LoanAccess_eq_spec (a b : carrier.LoanAccess) :
+    ∃ v, carrier.LoanAccess.Insts.CoreCmpPartialEqLoanAccess.eq a b = ok v ∧ (v = true ↔ a = b) := by
+  cases a <;> cases b <;> simp [carrier.LoanAccess.Insts.CoreCmpPartialEqLoanAccess.eq]
+
+theorem CarrierBody_eq_spec (a b : carrier.CarrierBody) :
+    ∃ v, carrier.CarrierBody.Insts.CoreCmpPartialEqCarrierBody.eq a b = ok v ∧ (v = true ↔ a = b) := by
+  cases a <;> cases b <;> simp only [carrier.CarrierBody.Insts.CoreCmpPartialEqCarrierBody.eq] <;>
+    first
+    | exact ⟨_, rfl, by simp⟩
+    | (split <;> rename_i h <;> try split) <;> simp_all
+
+theorem ProtectionClaim_eq_spec (a b : carrier.ProtectionClaim) :
+    ∃ v, carrier.ProtectionClaim.Insts.CoreCmpPartialEqProtectionClaim.eq a b = ok v ∧
+      (v = true ↔ a = b) := by
+  cases a <;> cases b <;> simp [carrier.ProtectionClaim.Insts.CoreCmpPartialEqProtectionClaim.eq]
+
+theorem MetadataSource_eq_spec (a b : carrier.MetadataSource) :
+    ∃ v, carrier.MetadataSource.Insts.CoreCmpPartialEqMetadataSource.eq a b = ok v ∧
+      (v = true ↔ a = b) := by
+  cases a <;> cases b <;> simp [carrier.MetadataSource.Insts.CoreCmpPartialEqMetadataSource.eq]
+
+theorem same_access_eq (a b : Option carrier.LoanAccess) :
+    ∃ v, carrier.same_access a b = ok v ∧ (v = true ↔ a = b) := by
+  rcases a with _ | a <;> rcases b with _ | b
+  · exact ⟨true, rfl, by simp⟩
+  · exact ⟨false, rfl, by simp⟩
+  · exact ⟨false, rfl, by simp⟩
+  · obtain ⟨v, hv, hiff⟩ := LoanAccess_eq_spec a b
+    exact ⟨v, by simp [carrier.same_access, hv], by rw [hiff]; simp⟩
+
+theorem CarrierPlacement_eq_spec (a b : carrier.CarrierPlacement) :
+    ∃ v, carrier.CarrierPlacement.Insts.CoreCmpPartialEqCarrierPlacement.eq a b = ok v ∧
+      (v = true ↔ a = b) := by
+  obtain ⟨l, m, rb, cl, ra, d, cp⟩ := a
+  obtain ⟨l', m', rb', cl', ra', d', cp'⟩ := b
+  obtain ⟨vm, hm, im⟩ := MetadataSource_eq_spec m m'
+  obtain ⟨vc, hcl, icl⟩ := ProtectionClaim_eq_spec cl cl'
+  obtain ⟨va, ha, ia⟩ := same_access_eq ra ra'
+  obtain ⟨vd, hd, id⟩ := CarrierLeg_eq_spec d d'
+  unfold carrier.CarrierPlacement.Insts.CoreCmpPartialEqCarrierPlacement.eq
+  simp only [hm, hcl, ha, hd, bind_ok]
+  by_cases h1 : l = l'
+  · by_cases h2 : rb = rb'
+    · cases vm <;> cases vc <;> cases va <;> cases vd <;> simp_all
+    · cases vm <;> cases vc <;> cases va <;> cases vd <;> simp_all
+  · simp [h1]
+
+end UpStreamerCoreProofs

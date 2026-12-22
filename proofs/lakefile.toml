@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+name = "up-streamer-core-proofs"
+version = "0.1.0"
+defaultTargets = ["UpStreamerCoreAllProofs"]
+
+[[require]]
+name = "aeneas"
+path = "../tc/aeneas/backends/lean"
+
+[[lean_lib]]
+name = "UPProtocol"
+
+[[lean_lib]]
+name = "UpStreamerCore"
+globs = ["UpStreamerCore.+"]
+
+[[lean_lib]]
+name = "UpStreamerCoreAllProofs"

@@ -1,0 +1,448 @@
+{
+ "schema": "up-verify-harness-obligations-v1",
+ "spec_prefix": "UPProtocol.Spec",
+ "witness_module": "UpStreamerCore.Witness",
+ "obligations": [
+  {
+   "rust": "carrier::CarrierBody::size",
+   "theorem": "UpStreamerCoreProofs.CarrierBody_size_spec",
+   "function": "UpStreamerCore.carrier.CarrierBody.impl.size",
+   "spec": "UPProtocol.Execution.Streamer.Payload.size",
+   "witness": "UpStreamerCore.Witness.CarrierBody_size_w"
+  },
+  {
+   "rust": "carrier::CarrierBody::is_present",
+   "theorem": "UpStreamerCoreProofs.CarrierBody_is_present_spec",
+   "function": "UpStreamerCore.carrier.CarrierBody.impl.is_present",
+   "spec": "UPProtocol.Execution.Streamer.Payload.absent",
+   "witness": "UpStreamerCore.Witness.CarrierBody_is_present_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::new",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_new_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.width",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_new_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::source",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_source_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.source",
+   "spec": "UPProtocol.Execution.Streamer.Frame.source",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_source_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::body",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_body_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.body",
+   "spec": "UPProtocol.Execution.Streamer.Frame.payload",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_body_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::created_ms",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_created_ms_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.created_ms",
+   "spec": "UPProtocol.Execution.Id.created",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_created_ms_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::header_width",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_header_width_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.header_width",
+   "spec": "UPProtocol.Execution.Streamer.headerWidth",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_header_width_w"
+  },
+  {
+   "rust": "carrier::OpaqueCarrier::expiry",
+   "theorem": "UpStreamerCoreProofs.OpaqueCarrier_expiry_spec",
+   "function": "UpStreamerCore.carrier.OpaqueCarrier.impl.expiry",
+   "spec": "UPProtocol.Execution.Streamer.expiry",
+   "witness": "UpStreamerCore.Witness.OpaqueCarrier_expiry_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::id",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_id_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.id",
+   "spec": "UPProtocol.Execution.Streamer.Route.id",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_id_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::retries",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_retries_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.retries",
+   "spec": "UPProtocol.Execution.Streamer.Route.retries",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_retries_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::reserves",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_reserves_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.reserves",
+   "spec": "UPProtocol.Execution.Streamer.reserves",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_reserves_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::check_body",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_check_body_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.check_body",
+   "spec": "UPProtocol.Execution.Streamer.checkPayload",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_check_body_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::limits",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_limits_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.limits",
+   "spec": "UPProtocol.Execution.Streamer.limits",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_limits_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::refusal",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_refusal_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.refusal",
+   "spec": "UPProtocol.Execution.Streamer.refusal",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_refusal_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::admit",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_admit_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.admit",
+   "spec": "UPProtocol.Execution.Streamer.transfer",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_admit_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::declares",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_declares_spec",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.declares",
+   "spec": "UPProtocol.Execution.Streamer.declared",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_declares_w"
+  },
+  {
+   "rust": "routing::ReverseReservation::vacant",
+   "theorem": "UpStreamerCoreProofs.ReverseReservation_vacant_spec",
+   "function": "UpStreamerCore.routing.ReverseReservation.impl.vacant",
+   "spec": "UPProtocol.Execution.Streamer.State.busy",
+   "witness": "UpStreamerCore.Witness.ReverseReservation_vacant_w"
+  },
+  {
+   "rust": "routing::ReverseReservation::owner",
+   "theorem": "UpStreamerCoreProofs.ReverseReservation_owner_spec",
+   "function": "UpStreamerCore.routing.ReverseReservation.impl.owner",
+   "spec": "UPProtocol.Execution.Streamer.State.busy",
+   "witness": "UpStreamerCore.Witness.ReverseReservation_owner_w"
+  },
+  {
+   "rust": "routing::ReverseReservation::claim",
+   "theorem": "UpStreamerCoreProofs.ReverseReservation_claim_spec",
+   "function": "UpStreamerCore.routing.ReverseReservation.impl.claim",
+   "spec": "UPProtocol.Execution.Streamer.State.busy",
+   "witness": "UpStreamerCore.Witness.ReverseReservation_claim_w"
+  },
+  {
+   "rust": "routing::ReverseReservation::release",
+   "theorem": "UpStreamerCoreProofs.ReverseReservation_release_spec",
+   "function": "UpStreamerCore.routing.ReverseReservation.impl.release",
+   "spec": "UPProtocol.Execution.Streamer.State.busy",
+   "witness": "UpStreamerCore.Witness.ReverseReservation_release_w"
+  },
+  {
+   "rust": "forwarding::retry_disposition",
+   "theorem": "UpStreamerCoreProofs.retry_disposition_spec",
+   "function": "UpStreamerCore.forwarding.retry_disposition",
+   "spec": "UPProtocol.Execution.Streamer.failed",
+   "witness": "UpStreamerCore.Witness.retry_disposition_w"
+  },
+  {
+   "rust": "forwarding::failure_disposition",
+   "theorem": "UpStreamerCoreProofs.failure_disposition_spec",
+   "function": "UpStreamerCore.forwarding.failure_disposition",
+   "spec": "UPProtocol.Execution.Streamer.postFailure",
+   "witness": "UpStreamerCore.Witness.failure_disposition_w"
+  },
+  {
+   "rust": "forwarding::victim_cause",
+   "theorem": "UpStreamerCoreProofs.victim_cause_spec",
+   "function": "UpStreamerCore.forwarding.victim_cause",
+   "spec": "UPProtocol.Execution.Streamer.victimCause",
+   "witness": "UpStreamerCore.Witness.victim_cause_w"
+  },
+  {
+   "rust": "forwarding::ForwardAttempt::plan",
+   "theorem": "UpStreamerCoreProofs.ForwardAttempt_plan_spec",
+   "function": "UpStreamerCore.forwarding.ForwardAttempt.impl.plan",
+   "spec": "UPProtocol.Execution.Streamer.attempt",
+   "witness": "UpStreamerCore.Witness.ForwardAttempt_plan_w"
+  },
+  {
+   "rust": "forwarding::ForwardReport::failure_status",
+   "theorem": "UpStreamerCoreProofs.ForwardReport_failure_status_spec",
+   "function": "UpStreamerCore.forwarding.ForwardReport.impl.failure_status",
+   "spec": "UPProtocol.Execution.Streamer.Return",
+   "witness": "UpStreamerCore.Witness.ForwardReport_failure_status_w"
+  },
+  {
+   "rust": "forwarding::StreamerError::bucket",
+   "theorem": "UpStreamerCoreProofs.StreamerError_bucket_spec",
+   "function": "UpStreamerCore.forwarding.StreamerError.impl.bucket",
+   "spec": "UPProtocol.Execution.Streamer.bucket",
+   "witness": "UpStreamerCore.Witness.StreamerError_bucket_w"
+  },
+  {
+   "rust": "forwarding::LossCounters::new",
+   "theorem": "UpStreamerCoreProofs.LossCounters_new_spec",
+   "function": "UpStreamerCore.forwarding.LossCounters.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.Tally",
+   "witness": "UpStreamerCore.Witness.LossCounters_new_w"
+  },
+  {
+   "rust": "forwarding::LossCounters::default",
+   "theorem": "UpStreamerCoreProofs.LossCounters_default_spec",
+   "function": "UpStreamerCore.forwarding.LossCounters.Insts.CoreDefaultDefault.default",
+   "spec": "UPProtocol.Execution.Streamer.Tally",
+   "witness": "UpStreamerCore.Witness.LossCounters_default_w"
+  },
+  {
+   "rust": "forwarding::LossCounters::record",
+   "theorem": "UpStreamerCoreProofs.LossCounters_record_spec",
+   "function": "UpStreamerCore.forwarding.LossCounters.impl.record",
+   "spec": "UPProtocol.Execution.Streamer.Tally.bump",
+   "witness": "UpStreamerCore.Witness.LossCounters_record_w"
+  },
+  {
+   "rust": "forwarding::LossCounters::count",
+   "theorem": "UpStreamerCoreProofs.LossCounters_count_spec",
+   "function": "UpStreamerCore.forwarding.LossCounters.impl.count",
+   "spec": "UPProtocol.Execution.Streamer.Tally.count",
+   "witness": "UpStreamerCore.Witness.LossCounters_count_w"
+  },
+  {
+   "rust": "forwarding::LossCounters::has_overflowed",
+   "theorem": "UpStreamerCoreProofs.LossCounters_has_overflowed_spec",
+   "function": "UpStreamerCore.forwarding.LossCounters.impl.has_overflowed",
+   "spec": "UPProtocol.Execution.Streamer.Tally.overflow",
+   "witness": "UpStreamerCore.Witness.LossCounters_has_overflowed_w"
+  },
+  {
+   "rust": "config::RetryCodes::new",
+   "theorem": "UpStreamerCoreProofs.RetryCodes_new_spec",
+   "function": "UpStreamerCore.config.RetryCodes.impl.new",
+   "spec": "UPProtocol.UCode.ofNat?",
+   "witness": "UpStreamerCore.Witness.RetryCodes_new_w"
+  },
+  {
+   "rust": "config::RetryCodes::contains",
+   "theorem": "UpStreamerCoreProofs.RetryCodes_contains_spec",
+   "function": "UpStreamerCore.config.RetryCodes.impl.contains",
+   "spec": "UPProtocol.UCode",
+   "witness": "UpStreamerCore.Witness.RetryCodes_contains_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::retention",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_retention_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.retention",
+   "spec": "UPProtocol.Execution.Streamer.Route.slots",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_retention_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::len",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_len_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.len",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_len_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::is_empty",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_is_empty_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.is_empty",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_is_empty_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::contains",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_contains_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.contains",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_contains_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::has_room",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_has_room_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.has_room",
+   "spec": "UPProtocol.Execution.Streamer.hasRoom",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_has_room_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::oldest_parked",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_oldest_parked_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.oldest_parked",
+   "spec": "UPProtocol.Execution.Streamer.State.parked",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_oldest_parked_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::park",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_park_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.park",
+   "spec": "UPProtocol.Execution.Streamer.hasRoom",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_park_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::remove",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_remove_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.remove",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_remove_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::mark_invoked",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_mark_invoked_spec",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.mark_invoked",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_mark_invoked_w"
+  },
+  {
+   "rust": "config::ValidatedStreamerConfig::new",
+   "theorem": "UpStreamerCoreProofs.ValidatedStreamerConfig_new_spec",
+   "function": "UpStreamerCore.config.ValidatedStreamerConfig.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.activateChecked",
+   "witness": "UpStreamerCore.Witness.ValidatedStreamerConfig_new_w"
+  },
+  {
+   "rust": "watchdog::WorkerWatchdog::new",
+   "theorem": "UpStreamerCoreProofs.WorkerWatchdog_new_spec",
+   "function": "UpStreamerCore.watchdog.WorkerWatchdog.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.Pool.mk",
+   "witness": "UpStreamerCore.Witness.WorkerWatchdog_new_w"
+  },
+  {
+   "rust": "watchdog::WorkerWatchdog::is_exhausted",
+   "theorem": "UpStreamerCoreProofs.WorkerWatchdog_is_exhausted_spec",
+   "function": "UpStreamerCore.watchdog.WorkerWatchdog.impl.is_exhausted",
+   "spec": "UPProtocol.Execution.Streamer.Pool.spentLeft",
+   "witness": "UpStreamerCore.Witness.WorkerWatchdog_is_exhausted_w"
+  },
+  {
+   "rust": "watchdog::WorkerWatchdog::charge",
+   "theorem": "UpStreamerCoreProofs.WorkerWatchdog_charge_spec",
+   "function": "UpStreamerCore.watchdog.WorkerWatchdog.impl.charge",
+   "spec": "UPProtocol.Execution.Streamer.dispatch",
+   "witness": "UpStreamerCore.Witness.WorkerWatchdog_charge_w"
+  },
+  {
+   "rust": "watchdog::WorkerWatchdog::spent",
+   "theorem": "UpStreamerCoreProofs.WorkerWatchdog_spent_spec",
+   "function": "UpStreamerCore.watchdog.WorkerWatchdog.impl.spent",
+   "spec": "UPProtocol.Execution.Streamer.Pool.spentLeft",
+   "witness": "UpStreamerCore.Witness.WorkerWatchdog_spent_w"
+  },
+  {
+   "rust": "watchdog::WorkerWatchdog::rearm",
+   "theorem": "UpStreamerCoreProofs.WorkerWatchdog_rearm_spec",
+   "function": "UpStreamerCore.watchdog.WorkerWatchdog.impl.rearm",
+   "spec": "UPProtocol.Execution.Streamer.Pool.mk",
+   "witness": "UpStreamerCore.Witness.WorkerWatchdog_rearm_w"
+  },
+  {
+   "rust": "routing::ForwardRoute::new",
+   "theorem": "UpStreamerCoreProofs.ForwardRoute_new_refines",
+   "function": "UpStreamerCore.routing.ForwardRoute.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.Route.slots",
+   "witness": "UpStreamerCore.Witness.ForwardRoute_new_w"
+  },
+  {
+   "rust": "queue::ForwardQueue::new",
+   "theorem": "UpStreamerCoreProofs.ForwardQueue_new_refines",
+   "function": "UpStreamerCore.queue.ForwardQueue.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.ForwardQueue_new_w"
+  },
+  {
+   "rust": "config::ValidatedStreamerConfig::primary",
+   "theorem": "UpStreamerCoreProofs.ValidatedStreamerConfig_primary_refines",
+   "function": "UpStreamerCore.config.ValidatedStreamerConfig.impl.primary",
+   "spec": "UPProtocol.Execution.Streamer.Route.id",
+   "witness": "UpStreamerCore.Witness.ValidatedStreamerConfig_primary_w"
+  },
+  {
+   "rust": "config::ValidatedStreamerConfig::secondary",
+   "theorem": "UpStreamerCoreProofs.ValidatedStreamerConfig_secondary_refines",
+   "function": "UpStreamerCore.config.ValidatedStreamerConfig.impl.secondary",
+   "spec": "UPProtocol.Execution.Streamer.Route.id",
+   "witness": "UpStreamerCore.Witness.ValidatedStreamerConfig_secondary_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::new",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_new_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.new",
+   "spec": "UPProtocol.Execution.Streamer.State.mk",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_new_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::route_for",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_route_for_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.route_for",
+   "spec": "UPProtocol.Execution.Streamer.reserves",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_route_for_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::ingest",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_ingest_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.ingest",
+   "spec": "UPProtocol.Execution.Streamer.refusal",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_ingest_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::close",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_close_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.close",
+   "spec": "UPProtocol.Execution.Streamer.declared",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_close_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::forwarded",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_forwarded_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.forwarded",
+   "spec": "UPProtocol.Execution.Streamer.settle",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_forwarded_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::discard",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_discard_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.discard",
+   "spec": "UPProtocol.Execution.Streamer.drop",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_discard_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::gate",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_gate_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.gate",
+   "spec": "UPProtocol.Execution.Streamer.State.gate",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_gate_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::closure",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_closure_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.closure",
+   "spec": "UPProtocol.Execution.Streamer.State.gate",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_closure_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::occupied",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_occupied_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.occupied",
+   "spec": "UPProtocol.Execution.Streamer.State.occupied",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_occupied_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::retained",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_retained_refines",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.retained",
+   "spec": "UPProtocol.Execution.Streamer.State.owners",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_retained_w"
+  },
+  {
+   "rust": "routing::UStreamerKernel::unreserved",
+   "theorem": "UpStreamerCoreProofs.UStreamerKernel_unreserved_spec",
+   "function": "UpStreamerCore.routing.UStreamerKernel.impl.unreserved",
+   "spec": "UPProtocol.Execution.Streamer.Streamer.unreserved",
+   "witness": "UpStreamerCore.Witness.UStreamerKernel_unreserved_w"
+  }
+ ]
+}

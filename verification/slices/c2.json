@@ -1,0 +1,32 @@
+{
+  "schema": "up-verify-harness-slice-v2",
+  "slice_id": "up-streamer-core-c2-opaque-routing-core",
+  "repo_role": "up-streamer-rust",
+  "profile": "pure-core",
+  "trusted_safety_deps": [],
+  "proofs": {
+    "crate_dir": "safety-core/crates/up-streamer-core",
+    "proofs_dir": "proofs",
+    "namespace": "UpStreamerCore",
+    "generated_dir": "UpStreamerCore",
+    "release_root": "UpStreamerCoreAllProofs",
+    "obligations": "verification/obligations.json"
+  },
+  "elf": {
+    "crate_dir": "safety-core/crates/up-streamer-core",
+    "probe": "verification/elf/probe.rs",
+    "smoke": "verification/elf/smoke.rs",
+    "targets": [
+      "thumbv7em-none-eabihf",
+      "riscv32imac-unknown-none-elf",
+      "armv8r-none-eabihf",
+      "x86_64-unknown-linux-gnu"
+    ],
+    "qemu": true,
+    "stack_budget": 4096
+  },
+  "oracle": {
+    "manifest": "verification/oracle.json",
+    "crate_dir": "safety-core/crates/up-streamer-core"
+  }
+}

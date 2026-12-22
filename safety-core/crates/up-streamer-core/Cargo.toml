@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "up-streamer-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Opaque allocation-free uProtocol Streamer routing and forwarding kernel"
+publish = false
+
+[lints]
+rust.unsafe_code = "forbid"
+rust.missing_docs = "deny"
+clippy.arithmetic_side_effects = "deny"
+clippy.indexing_slicing = "deny"
+clippy.unwrap_used = "deny"
+clippy.expect_used = "deny"
+clippy.panic = "deny"
+clippy.question_mark = "allow"
+clippy.manual_map = "allow"
+# `cfg(charon)` is set only for Charon (see `[package.metadata.charon.rustc]`).
+rust.unexpected_cfgs = { level = "deny", check-cfg = ["cfg(charon)"] }
+
+# Charon reads this table: `--cfg charon` removes the `Debug` derives (and so
+# `core::fmt`) from the extracted proof model. Ordinary builds keep `Debug`.
+[package.metadata.charon.rustc]
+flags = ["--cfg", "charon"]

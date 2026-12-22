@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+[workspace]
+members = ["crates/up-streamer-core"]
+resolver = "2"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+overflow-checks = true
+codegen-units = 1
