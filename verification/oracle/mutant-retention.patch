@@ -1,0 +1,11 @@
+--- a/src/queue.rs
++++ b/src/queue.rs
+@@ -250,7 +250,7 @@
+     pub fn park(&mut self, ordinal: u64, frame: &OpaqueCarrier) -> Result<(), QueueError> {
+         match self.position(ordinal) {
+             Some(index) => self.repark(index),
+-            None if self.held >= self.bound => Err(QueueError::Full),
++            None if self.held > self.bound => Err(QueueError::Full),
+             None => self.append_parked(ordinal, frame),
+         }
+     }

@@ -1,0 +1,11 @@
+--- a/src/carrier.rs
++++ b/src/carrier.rs
+@@ -474,7 +474,7 @@
+             None => Err(ForwardError::ClockUnreadable),
+             Some(now) => {
+                 let deadline = self.created_ms().saturating_add(self.header.ttl_ms as u64);
+-                if now > deadline {
++                if now >= deadline {
+                     Err(ForwardError::Expired)
+                 } else {
+                     Ok(())

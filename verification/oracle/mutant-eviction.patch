@@ -1,0 +1,10 @@
+--- a/src/routing.rs
++++ b/src/routing.rs
+@@ -622,7 +622,6 @@
+         let _discarded = self
+             .slots
+             .replace(ForwardSlot::Live(victim), ForwardSlot::Discarded(victim));
+-        let _counted = self.losses.record(cause);
+         match self.reservations.park(ordinal, frame) {
+             Ok(()) => {
+                 self.go_live(ordinal);

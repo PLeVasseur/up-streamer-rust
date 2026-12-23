@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Validated Streamer deployment descriptor.
+//! Raw route descriptions, checked when they are added to a deployment.
+//!
+//! Every deployment capacity is a const generic, so nothing here limits how
+//! many monitors a route declares (`M`) or encodings its filter admits (`E`).
 
 use crate::carrier::{CarrierLeg, LoanAccess};
-use crate::forwarding::StreamerError;
-use crate::routing::ForwardRoute;
-
-/// Largest status wire number.
-const LAST_STATUS: u8 = 16;
+use up_core::UCode;
 
 /// Static non-waiting overflow strategy.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum OverflowStrategy {
     /// Refuse the incoming frame.
     Newest,
@@ -22,58 +21,114 @@ pub enum OverflowStrategy {
     Atomic,
 }
 
-/// Named filter admitting at most two serialized representations.
+/// Named filter admitting at most `E` serialized representations.
+///
+/// `None` entries are unused and admit nothing.
 #[must_use]
-#[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct EncodingFilter {
+#[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
+pub struct EncodingFilter<const E: usize> {
     /// Filter identity, reported with every denial.
     pub filter: u32,
     /// Admitted representation identifiers.
-    pub accepted: [u16; 2],
+    pub accepted: [Option<u16>; E],
 }
 
-/// Set of up to four status wire numbers. Numbers above 16 never match.
-#[must_use]
-#[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct RetryCodes {
-    codes: [u8; 4],
-}
-
-impl RetryCodes {
-    /// Build a set from up to four wire numbers. Repeat a number to use fewer.
+impl<const E: usize> EncodingFilter<E> {
+    /// Whether the filter admits `encoding`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use up_streamer_core::RetryCodes;
+    /// use up_streamer_core::EncodingFilter;
     ///
-    /// let codes = RetryCodes::new([14, 13, 200, 200]);
-    /// assert!(codes.contains(14) && codes.contains(13));
-    /// assert!(!codes.contains(200) && !codes.contains(3));
+    /// let filter = EncodingFilter { filter: 6, accepted: [Some(2), Some(3), None] };
+    /// assert!(filter.accepts(3) && !filter.accepts(1));
     /// ```
-    pub fn new(codes: [u8; 4]) -> RetryCodes {
-        RetryCodes { codes }
-    }
-
-    /// Whether `status` is a member.
     #[must_use]
-    pub fn contains(&self, status: u8) -> bool {
-        let [a, b, c, d] = self.codes;
-        status <= LAST_STATUS && (a == status || b == status || c == status || d == status)
+    pub fn accepts(&self, encoding: u16) -> bool {
+        let mut index: usize = 0;
+        while index < E {
+            match self.accepted.get(index) {
+                Some(Some(accepted)) if *accepted == encoding => return true,
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        false
     }
 }
 
-/// Raw description of one static route, checked by [`ForwardRoute::new`].
+/// The bit that stands for one canonical status code.
+pub(crate) const fn code_bit(code: UCode) -> u32 {
+    match code {
+        UCode::Ok => 0x0000_0001,
+        UCode::Cancelled => 0x0000_0002,
+        UCode::Unknown => 0x0000_0004,
+        UCode::InvalidArgument => 0x0000_0008,
+        UCode::DeadlineExceeded => 0x0000_0010,
+        UCode::NotFound => 0x0000_0020,
+        UCode::AlreadyExists => 0x0000_0040,
+        UCode::PermissionDenied => 0x0000_0080,
+        UCode::ResourceExhausted => 0x0000_0100,
+        UCode::FailedPrecondition => 0x0000_0200,
+        UCode::Aborted => 0x0000_0400,
+        UCode::OutOfRange => 0x0000_0800,
+        UCode::Unimplemented => 0x0000_1000,
+        UCode::Internal => 0x0000_2000,
+        UCode::Unavailable => 0x0000_4000,
+        UCode::DataLoss => 0x0000_8000,
+        UCode::Unauthenticated => 0x0001_0000,
+    }
+}
+
+/// Set of canonical status codes. It holds any number of them.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct RouteDescriptor {
-    /// Route identity, unique in the deployment.
-    pub id: u32,
-    /// Exact reserved-address key of the ingress source.
-    pub source: u64,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash, Default))]
+pub struct RetryCodes {
+    members: u32,
+}
+
+impl RetryCodes {
+    /// The empty set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use up_core::UCode;
+    /// use up_streamer_core::RetryCodes;
+    ///
+    /// let codes = RetryCodes::new()
+    ///     .including(UCode::Unavailable)
+    ///     .including(UCode::Internal);
+    /// assert!(codes.contains(UCode::Unavailable) && codes.contains(UCode::Internal));
+    /// assert!(!codes.contains(UCode::NotFound));
+    /// ```
+    #[must_use = "the constructed set is the only result"]
+    pub const fn new() -> RetryCodes {
+        RetryCodes { members: 0 }
+    }
+
+    /// The set with `code` added.
+    #[must_use = "the extended set is the only result"]
+    pub const fn including(self, code: UCode) -> RetryCodes {
+        RetryCodes {
+            members: self.members | code_bit(code),
+        }
+    }
+
+    /// Whether `code` is a member.
+    #[must_use]
+    pub const fn contains(&self, code: UCode) -> bool {
+        self.members & code_bit(code) != 0
+    }
+}
+
+/// Legs of a route and how it moves a payload between them.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct RoutePath {
     /// Ingress leg.
     pub ingress: CarrierLeg,
     /// Egress leg.
@@ -82,133 +137,122 @@ pub struct RouteDescriptor {
     pub loan_access: LoanAccess,
     /// Egress metadata layout.
     pub output_layout: u32,
+}
+
+/// Which payload representations a route forwards.
+#[must_use]
+#[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
+pub struct PayloadPolicy<const E: usize> {
     /// Declared loan representation, if any.
     pub representation: Option<u64>,
     /// Encoding filter for serialized carriers, if any.
-    pub encoding_filter: Option<EncodingFilter>,
-    /// Byte or extent limit.
+    pub encoding_filter: Option<EncodingFilter<E>>,
+}
+
+/// Size limits of one route.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct RouteLimits {
+    /// Byte or extent limit of a payload.
     pub max_payload: u64,
     /// Token limit in bytes.
-    pub max_token: u64,
+    pub max_token: u32,
     /// Header fields the egress envelope represents.
     pub envelope_fields: u8,
-    /// Retained reservations, at most four.
-    pub retention: u8,
+}
+
+/// When a failed submit may be retried.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct RetryPolicy {
     /// Retries after the first attempt.
     pub retries: u8,
     /// Transient next-hop statuses.
     pub transient: RetryCodes,
     /// Independently retryable next-hop statuses.
     pub eligible: RetryCodes,
-    /// Overflow strategy.
-    pub overflow: OverflowStrategy,
-    /// Total forward slots: live, retained and awaiting release.
-    pub capacity: u32,
-    /// Trip condition of each declared monitor, by setup index.
-    pub monitors: [u32; 2],
-    /// Declared monitors, at most two.
-    pub monitor_count: u8,
 }
 
-/// Deployment of one or two routes with unique identities and distinct
-/// reserved source addresses.
+/// How many occurrences a route holds and what gives way when it is full.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct ValidatedStreamerConfig {
-    first: ForwardRoute,
-    second: Option<ForwardRoute>,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct QueuePolicy {
+    /// Retained reservations, at most `capacity`.
+    pub retention: usize,
+    /// Total forward slots: live, retained and awaiting release.
+    pub capacity: usize,
+    /// Overflow strategy.
+    pub overflow: OverflowStrategy,
 }
 
-impl ValidatedStreamerConfig {
-    /// Validate a deployment before any route is activated.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StreamerError::InvalidRoute`] when a descriptor violates a
-    /// route bound and [`StreamerError::DuplicateRoute`] when both routes
-    /// share an identity or a reserved source address.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
-    ///     ValidatedStreamerConfig,
-    /// };
-    /// let descriptor = RouteDescriptor {
-    ///     id: 1,
-    ///     source: 10,
-    ///     ingress: CarrierLeg::Slot,
-    ///     egress: CarrierLeg::Slot,
-    ///     loan_access: LoanAccess::Held,
-    ///     output_layout: 0,
-    ///     representation: None,
-    ///     encoding_filter: None,
-    ///     max_payload: 64,
-    ///     max_token: 8,
-    ///     envelope_fields: 12,
-    ///     retention: 2,
-    ///     retries: 1,
-    ///     transient: RetryCodes::new([14; 4]),
-    ///     eligible: RetryCodes::new([14; 4]),
-    ///     overflow: OverflowStrategy::Oldest,
-    ///     capacity: 8,
-    ///     monitors: [7, 0],
-    ///     monitor_count: 1,
-    /// };
-    /// # let _ = (CarrierHeader::clone, MetadataEvidence::clone, CarrierBody::Absent, RouteGate::Open);
-    /// # let _ = (OpaqueCarrier::new, EnvelopeCheck::Valid, MetadataReuse::Eligible, EgressDecoding::Exact);
-    /// # let _ = (CoverageChange::Unchanged, ConversionEvidence::Absent, ProtectionClaim::Claimed);
-    /// # let _ = ForwardRoute::new;
-    /// let mut second = descriptor;
-    /// second.id = 2;
-    /// let clash = ValidatedStreamerConfig::new(descriptor, Some(second));
-    /// assert!(clash.err() == Some(StreamerError::DuplicateRoute));
-    /// second.source = 11;
-    /// let both = ValidatedStreamerConfig::new(descriptor, Some(second));
-    /// assert!(both.is_ok_and(|d| d.primary().id() == 1));
-    /// ```
-    pub fn new(
-        primary: RouteDescriptor,
-        secondary: Option<RouteDescriptor>,
-    ) -> Result<ValidatedStreamerConfig, StreamerError> {
-        let first = match ForwardRoute::new(primary) {
-            Ok(route) => route,
-            Err(error) => return Err(error),
-        };
-        match secondary {
-            None => Ok(ValidatedStreamerConfig {
-                first,
-                second: None,
-            }),
-            Some(descriptor) => {
-                let second = match ForwardRoute::new(descriptor) {
-                    Ok(route) => route,
-                    Err(error) => return Err(error),
-                };
-                if first.id() == second.id() || first.source_key() == second.source_key() {
-                    Err(StreamerError::DuplicateRoute)
-                } else {
-                    Ok(ValidatedStreamerConfig {
-                        first,
-                        second: Some(second),
-                    })
-                }
-            }
-        }
-    }
+/// Raw description of one static route, checked by
+/// [`ForwardRoute::new`](crate::ForwardRoute::new).
+///
+/// `M` monitors can be declared and the encoding filter admits up to `E`
+/// representations. `Clone` but not `Copy`, since its size depends on both.
+#[must_use]
+#[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
+pub struct RouteDescriptor<const M: usize, const E: usize> {
+    /// Route identity, unique in the deployment.
+    pub id: u32,
+    /// Exact reserved-address key of the ingress source, unique in the deployment.
+    pub source: u64,
+    /// Legs and loan access.
+    pub path: RoutePath,
+    /// Accepted payload representations.
+    pub payload: PayloadPolicy<E>,
+    /// Size limits.
+    pub limits: RouteLimits,
+    /// Retry policy.
+    pub retry: RetryPolicy,
+    /// Forward slots, retention and overflow.
+    pub queue: QueuePolicy,
+    /// Trip condition of each monitor, by setup index. All `Some` entries must
+    /// precede all unused (`None`) entries. The indices never change.
+    pub monitors: [Option<u32>; M],
+}
 
-    /// First route.
-    pub fn primary(&self) -> ForwardRoute {
-        self.first
-    }
+/// Why a deployment refused a route. The deployment is unchanged in every case.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum RouteConfigError {
+    /// More reservations are retained than the route has forward slots.
+    RetentionExceedsCapacity,
+    /// A monitor follows an unused position, leaving a gap in the setup indices.
+    SparseMonitors,
+    /// The retention is larger than the queue storage `R`.
+    RetentionExceedsStorage,
+    /// The capacity is larger than the forward-slot storage `S`.
+    CapacityExceedsStorage,
+    /// Another route already has this identity.
+    DuplicateId,
+    /// Another route already reserves this source address.
+    DuplicateSource,
+    /// All `N` route positions are taken.
+    DeploymentFull,
+}
 
-    /// Second route, if deployed.
-    #[must_use]
-    pub fn secondary(&self) -> Option<ForwardRoute> {
-        self.second
+// Cold impls: `not(charon)` keeps `core::fmt` out of the proof model, and
+// `#[inline]` keeps it out of the crate's own object code.
+#[cfg(not(charon))]
+impl core::fmt::Display for RouteConfigError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            Self::RetentionExceedsCapacity => "retention exceeds the route's own capacity",
+            Self::SparseMonitors => "a declared monitor follows an unused position",
+            Self::RetentionExceedsStorage => "retention exceeds the queue storage",
+            Self::CapacityExceedsStorage => "capacity exceeds the forward-slot storage",
+            Self::DuplicateId => "another route has the same identity",
+            Self::DuplicateSource => "another route reserves the same source address",
+            Self::DeploymentFull => "every route position of the deployment is taken",
+        })
     }
 }
+
+#[cfg(not(charon))]
+impl core::error::Error for RouteConfigError {}

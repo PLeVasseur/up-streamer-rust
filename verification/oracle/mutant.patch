@@ -1,11 +1,11 @@
---- a/src/carrier.rs
-+++ b/src/carrier.rs
-@@ -473,7 +473,7 @@
-             None => Some(StreamerError::ClockUnreadable),
-             Some(now) => {
-                 let deadline = self.created_ms().saturating_add(self.header.ttl_ms as u64);
--                if now > deadline {
-+                if now >= deadline {
-                     Some(StreamerError::Expired)
-                 } else {
-                     None
+--- a/src/slots.rs
++++ b/src/slots.rs
+@@ -25,7 +25,7 @@
+             matches!(slot, ForwardSlot::Live(held) if held == ordinal)
+         }
+         ForwardSlot::Discarded(ordinal) => {
+-            matches!(slot, ForwardSlot::Discarded(held) if held == ordinal)
++            matches!(slot, ForwardSlot::Discarded(held) if held >= ordinal)
+         }
+     }
+ }

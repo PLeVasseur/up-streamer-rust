@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Without this, Clippy skips its API-shape lints on every exported item.
+avoid-breaking-exported-api = false
+pass-by-value-size-limit = 128
+too-many-arguments-threshold = 6
+max-fn-params-bools = 1
+max-struct-bools = 2
+large-error-threshold = 128
+enum-variant-size-threshold = 128

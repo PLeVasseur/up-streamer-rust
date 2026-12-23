@@ -1,111 +1,123 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Worker liveness: one shared pass budget with a reserved share per route,
-//! so neither route can spend the other's work.
+//! Worker liveness: one pass over `N` routes with a reserved share per route,
+//! so no route can spend another's work.
 
-/// Route served by one unit of worker effort.
+/// Why a unit of work was not granted. The pass is unchanged in every case.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub enum WorkerLane {
-    /// The first route.
-    Primary,
-    /// The second route.
-    Secondary,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum WatchdogError {
+    /// The pass has no share at this index.
+    UnknownShare,
+    /// The share has spent its budget for this pass.
+    BudgetSpent,
 }
 
-impl PartialEq for WorkerLane {
-    fn eq(&self, other: &Self) -> bool {
-        match self {
-            WorkerLane::Primary => matches!(other, WorkerLane::Primary),
-            WorkerLane::Secondary => matches!(other, WorkerLane::Secondary),
-        }
+#[cfg(not(charon))]
+impl core::fmt::Display for WatchdogError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            Self::UnknownShare => "the pass has no share at this index",
+            Self::BudgetSpent => "the share has spent its budget for this pass",
+        })
     }
 }
 
-impl Eq for WorkerLane {}
+#[cfg(not(charon))]
+impl core::error::Error for WatchdogError {}
 
-/// Per-pass worker budget accounting.
+/// Per-pass worker budget accounting for `N` routes.
 ///
-/// Move-only: a live pass cannot be duplicated.
+/// Move-only: a copy could grant the same unit twice.
+///
+/// ```compile_fail,E0599
+/// let pass = up_streamer_core::WorkerWatchdog::new([1, 1]);
+/// let duplicate = pass.clone();
+/// ```
 #[must_use]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct WorkerWatchdog {
-    primary_budget: u32,
-    secondary_budget: u32,
-    primary_spent: u32,
-    secondary_spent: u32,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct WorkerWatchdog<const N: usize> {
+    budgets: [u32; N],
+    spent: [u32; N],
 }
 
-impl WorkerWatchdog {
+impl<const N: usize> WorkerWatchdog<N> {
     /// Start a pass with a reserved budget for each route.
     ///
     /// # Examples
     ///
     /// ```
-    /// use up_streamer_core::{WorkerLane, WorkerWatchdog};
+    /// use up_streamer_core::{WatchdogError, WorkerWatchdog};
     ///
-    /// let mut pass = WorkerWatchdog::new(1, 1);
-    /// assert!(pass.charge(WorkerLane::Primary) && !pass.charge(WorkerLane::Primary));
-    /// assert!(pass.charge(WorkerLane::Secondary) && pass.is_exhausted());
+    /// let mut pass = WorkerWatchdog::new([1, 1, 2]);
+    /// pass.charge(0)?;
+    /// assert_eq!(pass.charge(0), Err(WatchdogError::BudgetSpent));
+    /// assert_eq!(pass.charge(3), Err(WatchdogError::UnknownShare));
+    /// pass.charge(1)?;
+    /// assert!(!pass.is_exhausted() && pass.spent(1) == Some(1));
     /// pass.rearm();
-    /// assert!(pass.spent(WorkerLane::Primary) == 0 && !pass.is_exhausted());
+    /// assert_eq!(pass.spent(0), Some(0));
+    /// # Ok::<(), WatchdogError>(())
     /// ```
-    pub fn new(primary_budget: u32, secondary_budget: u32) -> WorkerWatchdog {
+    pub const fn new(budgets: [u32; N]) -> WorkerWatchdog<N> {
         WorkerWatchdog {
-            primary_budget,
-            secondary_budget,
-            primary_spent: 0,
-            secondary_spent: 0,
+            budgets,
+            spent: [0; N],
         }
     }
 
-    /// Whether the pass has spent its whole budget.
+    /// Whether every share has spent its budget.
     #[must_use]
     pub fn is_exhausted(&self) -> bool {
-        let spent = (self.primary_spent as u64).saturating_add(self.secondary_spent as u64);
-        let budget = (self.primary_budget as u64).saturating_add(self.secondary_budget as u64);
-        spent >= budget
+        let mut index: usize = 0;
+        while index < N {
+            match (self.spent.get(index), self.budgets.get(index)) {
+                (Some(spent), Some(budget)) if *spent < *budget => return false,
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        true
     }
 
-    /// Grant one unit of work to `lane` if the pass and the lane's share allow it.
-    #[must_use]
-    pub fn charge(&mut self, lane: WorkerLane) -> bool {
-        if self.is_exhausted() {
-            return false;
-        }
-        match lane {
-            WorkerLane::Primary => {
-                if self.primary_spent >= self.primary_budget {
-                    false
+    /// Grant one unit of work from the share at `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchdogError::UnknownShare`] when `index` is not below `N`, and
+    /// [`WatchdogError::BudgetSpent`] when the share has no unit left.
+    pub fn charge(&mut self, index: usize) -> Result<(), WatchdogError> {
+        let budget = match self.budgets.get(index) {
+            Some(budget) => *budget,
+            None => return Err(WatchdogError::UnknownShare),
+        };
+        match self.spent.get_mut(index) {
+            Some(spent) => {
+                if *spent >= budget {
+                    Err(WatchdogError::BudgetSpent)
                 } else {
-                    self.primary_spent = self.primary_spent.saturating_add(1);
-                    true
+                    *spent = spent.saturating_add(1);
+                    Ok(())
                 }
             }
-            WorkerLane::Secondary => {
-                if self.secondary_spent >= self.secondary_budget {
-                    false
-                } else {
-                    self.secondary_spent = self.secondary_spent.saturating_add(1);
-                    true
-                }
-            }
+            None => Err(WatchdogError::UnknownShare),
         }
     }
 
-    /// Units spent by `lane` in this pass.
+    /// Units the share at `index` has spent in this pass, or `None` when there
+    /// is no such share.
     #[must_use]
-    pub fn spent(&self, lane: WorkerLane) -> u32 {
-        match lane {
-            WorkerLane::Primary => self.primary_spent,
-            WorkerLane::Secondary => self.secondary_spent,
+    pub fn spent(&self, index: usize) -> Option<u32> {
+        match self.spent.get(index) {
+            Some(spent) => Some(*spent),
+            None => None,
         }
     }
 
     /// Begin the next pass with the same budgets.
     pub fn rearm(&mut self) {
-        self.primary_spent = 0;
-        self.secondary_spent = 0;
+        self.spent = [0; N];
     }
 }

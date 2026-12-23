@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-import UpStreamerCore.Proofs.Common
+import UpStreamerCore.Proofs.Loops
 
 /-!
 # Refinement of `up_streamer_core::carrier` against `UPProtocol.Execution.Streamer` (Carrier.lean)
@@ -56,14 +56,15 @@ def reusesModel (c : carrier.OpaqueCarrier) : Bool :=
     ((isExact c.evidence.raw_decoding && !isChanged c.evidence.raw_coverage) ||
       (!soundConversion c && isExact c.evidence.raw_decoding))
 
-/-- Model of `expiry`. -/
+/-- Model of `check_expiry`. -/
 def expiryModel (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
-    Option forwarding.StreamerError :=
-  if c.header.ttl_ms.val = 0 then none
+    core.result.Result Unit forwarding.ForwardError :=
+  if c.header.ttl_ms.val = 0 then .Ok ()
   else match wall with
-    | none => some .ClockUnreadable
+    | none => .Err .ClockUnreadable
     | some now =>
-      if c.header.id_high.val / 65536 + c.header.ttl_ms.val < now.val then some .Expired else none
+      if (msbWord c.header.id).val / 65536 + c.header.ttl_ms.val < now.val then .Err .Expired
+      else .Ok ()
 
 /-- Payload presence. -/
 def presentModel : carrier.CarrierBody → Bool
@@ -152,10 +153,8 @@ theorem OpaqueCarrier_body_total (c : carrier.OpaqueCarrier) :
     ∃ v, carrier.OpaqueCarrier.impl.body c = ok v := ⟨_, rfl⟩
 
 theorem created_ms_eq (c : carrier.OpaqueCarrier) :
-    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = c.header.id_high.val / 65536 := by
-  unfold carrier.OpaqueCarrier.impl.created_ms
-  have := UScalar.div_spec c.header.id_high (y := carrier.CREATED_DIVISOR) (by simp [global_simps])
-  simpa [global_simps] using this
+    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = (msbWord c.header.id).val / 65536 :=
+  uuid_timestamp_ms_eq c.header.id
 
 theorem OpaqueCarrier_created_ms_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
@@ -192,9 +191,9 @@ theorem OpaqueCarrier_header_width_total (c : carrier.OpaqueCarrier) :
 /-! ## Expiry -/
 
 theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
-    carrier.OpaqueCarrier.impl.expiry c wall = ok (expiryModel c wall) := by
+    carrier.OpaqueCarrier.impl.check_expiry c wall = ok (expiryModel c wall) := by
   obtain ⟨v, hv, hval⟩ := created_ms_eq c
-  unfold carrier.OpaqueCarrier.impl.expiry expiryModel
+  unfold carrier.OpaqueCarrier.impl.check_expiry expiryModel
   by_cases h0 : c.header.ttl_ms.val = 0
   · have : c.header.ttl_ms = 0#u32 := UScalar.eq_of_val_eq (by simpa using h0)
     simp [this]
@@ -204,7 +203,7 @@ theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
     | some now =>
       have hcast : (UScalar.cast UScalarTy.U64 c.header.ttl_ms).val = c.header.ttl_ms.val :=
         UScalar.cast_val_mod_pow_greater_numBits_eq _ _ (by simp [UScalarTy.numBits])
-      have hhi := c.header.id_high.hBounds
+      have hhi := (msbWord c.header.id).hBounds
       have htt := c.header.ttl_ms.hBounds
       have hsum := u64_saturating_add_exact v (UScalar.cast UScalarTy.U64 c.header.ttl_ms)
         (by rw [hval, hcast]; simp only [UScalarTy.numBits] at hhi htt ⊢; omega)
@@ -214,30 +213,32 @@ theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
 
 theorem expiry_refines (key : Uri → Std.U64) (r : Route) (f : Frame) (c : carrier.OpaqueCarrier)
     (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
-    CauseRefines (expiryModel c wall) (expiry f (wall.map (·.val))) := by
+    refusalOf (expiryModel c wall) = expiry f (wall.map (·.val)) := by
   have httl := hc.ttl
   have hhigh := hc.high
-  unfold expiryModel expiry CauseRefines
+  unfold expiryModel expiry
   have hz : (f.ttl == 0) = decide (c.header.ttl_ms.val = 0) := by
     rw [httl]
     have : f.ttl = 0 ↔ f.ttl.toNat = 0 := ⟨fun h => by simp [h], fun h => UInt32.toNat_inj.mp h⟩
     cases h : f.ttl == 0 <;> simp_all
   rw [hz]
   by_cases h0 : c.header.ttl_ms.val = 0
-  · simp [h0]
+  · simp [h0, refusalOf]
   · cases wall with
-    | none => simp [h0, absCause]
+    | none => simp [h0, refusalOf, absCause]
     | some now =>
       simp only [h0, decide_false, Bool.false_eq_true, ite_false, Option.map_some, Id.created, hhigh, httl]
-      split <;> rename_i hlt <;> simp [absCause, hlt]
+      have h1 : ¬ f.ttl.toNat = 0 := httl ▸ h0
+      by_cases hlt : f.id.high.toNat / 65536 + f.ttl.toNat < now.val <;>
+        simp [refusalOf, absCause, hlt, h1]
 
-theorem OpaqueCarrier_expiry_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
+theorem OpaqueCarrier_check_expiry_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
-    ∃ o, carrier.OpaqueCarrier.impl.expiry c wall = ok o ∧ CauseRefines o (expiry f (wall.map (·.val))) :=
+    ∃ o, carrier.OpaqueCarrier.impl.check_expiry c wall = ok o ∧ refusalOf o = expiry f (wall.map (·.val)) :=
   ⟨_, expiry_eq c wall, expiry_refines key r f c hc wall⟩
 
-theorem OpaqueCarrier_expiry_total (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
-    ∃ o, carrier.OpaqueCarrier.impl.expiry c wall = ok o := ⟨_, expiry_eq c wall⟩
+theorem OpaqueCarrier_check_expiry_total (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
+    ∃ o, carrier.OpaqueCarrier.impl.check_expiry c wall = ok o := ⟨_, expiry_eq c wall⟩
 
 /-! ## Header accessors used by admission -/
 

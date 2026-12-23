@@ -1,0 +1,11 @@
+--- a/src/slots.rs
++++ b/src/slots.rs
+@@ -22,7 +22,7 @@
+     match sought {
+         ForwardSlot::Vacant => matches!(slot, ForwardSlot::Vacant),
+         ForwardSlot::Live(ordinal) => {
+-            matches!(slot, ForwardSlot::Live(held) if held == ordinal)
++            matches!(slot, ForwardSlot::Live(held) if held >= ordinal)
+         }
+         ForwardSlot::Discarded(ordinal) => {
+             matches!(slot, ForwardSlot::Discarded(held) if held == ordinal)

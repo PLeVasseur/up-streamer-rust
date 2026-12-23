@@ -6,14 +6,13 @@
 //! already holds. The kernel never reads payload bytes, never decodes
 //! metadata and never transcodes. It only decides from this description.
 
-use crate::forwarding::StreamerError;
+use crate::forwarding::ForwardError;
+use up_core::UUID;
 
 /// Fewest header fields a recognized carrier represents.
 const MIN_HEADER_FIELDS: u8 = 5;
 /// Most header fields a recognized carrier represents before a loan representation.
 const MAX_HEADER_FIELDS: u8 = 12;
-/// Milliseconds are the most significant 48 bits of a version 7 UUID.
-const CREATED_DIVISOR: u64 = 65_536;
 
 /// Transport kind bound to one leg of a route.
 #[must_use]
@@ -90,7 +89,7 @@ pub enum CarrierBody {
 impl CarrierBody {
     /// Size known without reading opaque data: byte length or loan extent.
     #[must_use]
-    pub fn size(&self) -> u64 {
+    pub const fn size(&self) -> u64 {
         match self {
             CarrierBody::Absent => 0,
             CarrierBody::Serialized { length, .. } => *length,
@@ -100,7 +99,7 @@ impl CarrierBody {
 
     /// Whether a payload is present.
     #[must_use]
-    pub fn is_present(&self) -> bool {
+    pub const fn is_present(&self) -> bool {
         !matches!(self, CarrierBody::Absent)
     }
 }
@@ -142,7 +141,7 @@ impl Eq for CarrierBody {}
 /// Result of the binding's checked-use envelope test (identifier, trace and shape).
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum EnvelopeCheck {
     /// The header passes the common checked-use boundary.
     Valid,
@@ -153,7 +152,7 @@ pub enum EnvelopeCheck {
 /// Whether the ingress metadata bytes are eligible for reuse in the egress grammar.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum MetadataReuse {
     /// Parses, keeps its meaning, fits the limits and needs no field update.
     Eligible,
@@ -164,7 +163,7 @@ pub enum MetadataReuse {
 /// How a candidate metadata placement decodes in the route's egress layout.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum EgressDecoding {
     /// Decodes to the exact ingress meaning and protection context.
     Exact,
@@ -175,7 +174,7 @@ pub enum EgressDecoding {
 /// Whether a placement changes an input covered by the active protection profile.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum CoverageChange {
     /// No covered input changes.
     Unchanged,
@@ -186,7 +185,7 @@ pub enum CoverageChange {
 /// Evidence for the specified conversion of the ingress metadata, when one exists.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub enum ConversionEvidence {
     /// No specified conversion is available.
     Absent,
@@ -224,7 +223,7 @@ impl Eq for ProtectionClaim {}
 /// Route-specific metadata evidence furnished by the binding.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct MetadataEvidence {
     /// Reuse eligibility of the ingress bytes.
     pub reuse: MetadataReuse,
@@ -245,12 +244,12 @@ pub struct MetadataEvidence {
 /// Header facts a binding supplies for one recognized ingress message.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct CarrierHeader {
     /// Exact reserved-address key of the ingress source.
     pub source: u64,
-    /// Most significant half of the message UUID.
-    pub id_high: u64,
+    /// Message UUID. Its timestamp is the only creation time the kernel uses.
+    pub id: UUID,
     /// Time to live in milliseconds. Zero bypasses the wall-clock test.
     pub ttl_ms: u32,
     /// Checked-use envelope test result.
@@ -258,13 +257,16 @@ pub struct CarrierHeader {
     /// Header fields the egress envelope must represent, excluding a loan representation.
     pub fields: u8,
     /// Token length in bytes.
-    pub token_length: u64,
+    pub token_length: u32,
 }
 
 /// Immutable description of one recognized ingress message.
+///
+/// `Copy` on purpose although it is 88 bytes: it is a plain value with no
+/// identity, and the retention queue stores its own copy of it.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct OpaqueCarrier {
     header: CarrierHeader,
     payload: CarrierBody,
@@ -342,20 +344,22 @@ impl OpaqueCarrier {
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::Malformed`] when the header represents fewer
+    /// Returns [`ForwardError::Malformed`] when the header represents fewer
     /// than five or more than twelve fields, which no recognized message does.
     ///
     /// # Examples
     ///
     /// ```
+    /// use up_core::UUID;
     /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
+    ///     CarrierBody, CarrierHeader, ConversionEvidence, CoverageChange, EgressDecoding,
+    ///     EnvelopeCheck, ForwardError, MetadataEvidence, MetadataReuse, OpaqueCarrier,
+    ///     ProtectionClaim,
     /// };
+    ///
     /// let header = CarrierHeader {
     ///     source: 10,
-    ///     id_high: 1000 << 16,
+    ///     id: UUID::from_words(1000 << 16 | 0x7000, 1 << 63),
     ///     ttl_ms: 50,
     ///     envelope: EnvelopeCheck::Valid,
     ///     fields: 6,
@@ -371,23 +375,20 @@ impl OpaqueCarrier {
     ///     layout: 0,
     /// };
     /// let body = CarrierBody::Serialized { encoding: 1, length: 3 };
-    /// let frame = OpaqueCarrier::new(header, body, evidence);
-    /// assert!(frame.is_ok_and(|c| c.created_ms() == 1000 && c.header_width() == 6));
-    /// let mut short = header;
-    /// short.fields = 4;
-    /// let refused = OpaqueCarrier::new(short, body, evidence);
-    /// assert!(refused.err() == Some(StreamerError::Malformed));
-    /// # let _ = (ForwardRoute::new, RouteGate::Open, RetryCodes::new([0; 4]));
-    /// # let _: Option<RouteDescriptor> = None;
-    /// # let _ = (CarrierLeg::Slot, LoanAccess::Held, OverflowStrategy::Oldest);
+    /// let frame = OpaqueCarrier::new(header, body, evidence)?;
+    /// assert_eq!((frame.created_ms(), frame.header_width()), (1000, 6));
+    ///
+    /// let short = CarrierHeader { fields: 4, ..header };
+    /// assert_eq!(OpaqueCarrier::new(short, body, evidence), Err(ForwardError::Malformed));
+    /// # Ok::<(), ForwardError>(())
     /// ```
-    pub fn new(
+    pub const fn new(
         header: CarrierHeader,
         body: CarrierBody,
         evidence: MetadataEvidence,
-    ) -> Result<OpaqueCarrier, StreamerError> {
+    ) -> Result<OpaqueCarrier, ForwardError> {
         if header.fields < MIN_HEADER_FIELDS || header.fields > MAX_HEADER_FIELDS {
-            Err(StreamerError::Malformed)
+            Err(ForwardError::Malformed)
         } else {
             Ok(OpaqueCarrier {
                 header,
@@ -399,24 +400,24 @@ impl OpaqueCarrier {
 
     /// Exact reserved-address key of the ingress source.
     #[must_use]
-    pub fn source(&self) -> u64 {
+    pub const fn source(&self) -> u64 {
         self.header.source
     }
 
     /// Opaque payload identity and size.
-    pub fn body(&self) -> CarrierBody {
+    pub const fn body(&self) -> CarrierBody {
         self.payload
     }
 
     /// Creation time in milliseconds, taken only from the message UUID.
     #[must_use]
-    pub fn created_ms(&self) -> u64 {
-        self.header.id_high / CREATED_DIVISOR
+    pub const fn created_ms(&self) -> u64 {
+        self.header.id.timestamp_ms()
     }
 
     /// Envelope fields needed on egress, counting a loan representation.
     #[must_use]
-    pub fn header_width(&self) -> u8 {
+    pub const fn header_width(&self) -> u8 {
         match self.payload {
             CarrierBody::Loaned { .. } => self.header.fields.saturating_add(1),
             _ => self.header.fields,
@@ -425,85 +426,85 @@ impl OpaqueCarrier {
 
     /// Time check against one wall-clock sample. `None` means the clock is unreadable.
     ///
-    /// A zero time to live never expires. Otherwise an unreadable clock refuses
-    /// with [`StreamerError::ClockUnreadable`], and a sample strictly after
-    /// creation plus time to live refuses with [`StreamerError::Expired`].
+    /// A zero time to live never expires.
+    ///
+    /// # Errors
+    ///
+    /// [`ForwardError::ClockUnreadable`] when a frame with a time to live meets
+    /// an unreadable clock, and [`ForwardError::Expired`] when the sample is
+    /// strictly after creation plus time to live.
     ///
     /// # Examples
     ///
     /// ```
-    /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
-    /// };
+    /// # use up_streamer_core::{CarrierBody, CarrierHeader, ConversionEvidence, CoverageChange};
+    /// # use up_streamer_core::{EgressDecoding, EnvelopeCheck, MetadataEvidence, MetadataReuse};
+    /// # use up_streamer_core::ProtectionClaim;
+    /// use up_core::UUID;
+    /// use up_streamer_core::{ForwardError, OpaqueCarrier};
+    ///
+    /// # let evidence = MetadataEvidence {
+    /// #     reuse: MetadataReuse::Eligible,
+    /// #     raw_decoding: EgressDecoding::Exact,
+    /// #     raw_coverage: CoverageChange::Unchanged,
+    /// #     conversion: ConversionEvidence::Absent,
+    /// #     declared_change: CoverageChange::Unchanged,
+    /// #     claim: ProtectionClaim::Unclaimed,
+    /// #     layout: 0,
+    /// # };
     /// let header = CarrierHeader {
     ///     source: 10,
-    ///     id_high: 1000 << 16,
+    ///     id: UUID::from_words(1000 << 16 | 0x7000, 1 << 63),
     ///     ttl_ms: 50,
     ///     envelope: EnvelopeCheck::Valid,
     ///     fields: 6,
     ///     token_length: 0,
     /// };
-    /// let evidence = MetadataEvidence {
-    ///     reuse: MetadataReuse::Eligible,
-    ///     raw_decoding: EgressDecoding::Exact,
-    ///     raw_coverage: CoverageChange::Unchanged,
-    ///     conversion: ConversionEvidence::Absent,
-    ///     declared_change: CoverageChange::Unchanged,
-    ///     claim: ProtectionClaim::Unclaimed,
-    ///     layout: 0,
-    /// };
-    /// let body = CarrierBody::Serialized { encoding: 1, length: 3 };
-    /// # let _ = (ForwardRoute::new, RouteGate::Open, RetryCodes::new([0; 4]));
-    /// # let _: Option<RouteDescriptor> = None;
-    /// # let _ = (CarrierLeg::Slot, LoanAccess::Held, OverflowStrategy::Oldest);
-    /// let frame = OpaqueCarrier::new(header, body, evidence).map_err(|_| "header")?;
-    /// assert!(frame.expiry(Some(1050)).is_none());
-    /// assert!(frame.expiry(Some(1051)) == Some(StreamerError::Expired));
-    /// assert!(frame.expiry(None) == Some(StreamerError::ClockUnreadable));
-    /// # Ok::<(), &'static str>(())
+    /// let frame = OpaqueCarrier::new(header, CarrierBody::Absent, evidence)?;
+    /// assert_eq!(frame.check_expiry(Some(1050)), Ok(()));
+    /// assert_eq!(frame.check_expiry(Some(1051)), Err(ForwardError::Expired));
+    /// assert_eq!(frame.check_expiry(None), Err(ForwardError::ClockUnreadable));
+    /// # Ok::<(), ForwardError>(())
     /// ```
-    #[must_use]
-    pub fn expiry(&self, wall: Option<u64>) -> Option<StreamerError> {
+    pub const fn check_expiry(&self, wall: Option<u64>) -> Result<(), ForwardError> {
         if self.header.ttl_ms == 0 {
-            return None;
+            return Ok(());
         }
         match wall {
-            None => Some(StreamerError::ClockUnreadable),
+            None => Err(ForwardError::ClockUnreadable),
             Some(now) => {
                 let deadline = self.created_ms().saturating_add(self.header.ttl_ms as u64);
                 if now > deadline {
-                    Some(StreamerError::Expired)
+                    Err(ForwardError::Expired)
                 } else {
-                    None
+                    Ok(())
                 }
             }
         }
     }
 
-    pub(crate) fn token_length(&self) -> u64 {
+    pub(crate) const fn token_length(&self) -> u32 {
         self.header.token_length
     }
 
-    pub(crate) fn has_valid_envelope(&self) -> bool {
+    pub(crate) const fn has_valid_envelope(&self) -> bool {
         matches!(self.header.envelope, EnvelopeCheck::Valid)
     }
 
-    pub(crate) fn fields(&self) -> u8 {
+    pub(crate) const fn fields(&self) -> u8 {
         self.header.fields
     }
 
     /// Reuse the ingress bytes only when they decode exactly and either keep
     /// every covered input or no sound conversion exists.
-    pub(crate) fn reuses_metadata(&self) -> bool {
+    pub(crate) const fn reuses_metadata(&self) -> bool {
         let raw_exact = matches!(self.evidence.raw_decoding, EgressDecoding::Exact);
         let raw_kept = matches!(self.evidence.raw_coverage, CoverageChange::Unchanged);
         let reusable = matches!(self.evidence.reuse, MetadataReuse::Eligible);
-        reusable && ((raw_exact && raw_kept) || (!self.has_sound_conversion() && raw_exact))
+        reusable && raw_exact && (raw_kept || !self.has_sound_conversion())
     }
 
-    fn has_sound_conversion(&self) -> bool {
+    const fn has_sound_conversion(&self) -> bool {
         matches!(
             self.evidence.conversion,
             ConversionEvidence::Present {
@@ -514,12 +515,12 @@ impl OpaqueCarrier {
     }
 
     /// A declined reuse needs a sound specified conversion.
-    pub(crate) fn metadata_supported(&self) -> bool {
+    pub(crate) const fn metadata_supported(&self) -> bool {
         self.reuses_metadata() || self.has_sound_conversion()
     }
 
     /// Placement on an egress leg. The payload stays the binding's original.
-    pub(crate) fn placement(
+    pub(crate) const fn placement(
         &self,
         egress: CarrierLeg,
         access: LoanAccess,

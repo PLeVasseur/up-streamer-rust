@@ -3,50 +3,14 @@
 //! Static routes, per-route admission and the kernel that owns route state.
 
 use crate::carrier::{CarrierBody, CarrierLeg, CarrierPlacement, LoanAccess, OpaqueCarrier};
-use crate::config::{OverflowStrategy, RetryCodes, RouteDescriptor, ValidatedStreamerConfig};
-use crate::forwarding::{victim_cause, LossCounters, StreamerError};
-use crate::queue::{ForwardQueue, QueueCapacity, RETENTION_LIMIT};
+use crate::config::{OverflowStrategy, RetryCodes, RouteConfigError, RouteDescriptor};
+use crate::forwarding::{victim_cause, ForwardError, LossCounters};
+use crate::queue::{ForwardQueue, QueueCapacity};
+use crate::slots::{ForwardSlot, SlotLedger, SlotTally};
 
 /// Last occurrence ordinal, `u64::MAX`. Spelled as a literal because the
 /// Aeneas `-impl-namespace` library has no model of the associated constant.
 const ORDINAL_MAX: u64 = 18_446_744_073_709_551_615;
-
-/// Most gate monitors one route declares.
-pub const MONITOR_LIMIT: u8 = 2;
-
-/// Most live occurrences one route tracks, and so its largest capacity.
-pub const LIVE_LIMIT: u32 = 8;
-
-/// Live occurrences of one route, in no particular order. A position is
-/// vacant (`None`) or holds one ordinal that is taken and not yet settled.
-type LiveSlots = [Option<u64>; 8];
-
-const NO_LIVE: LiveSlots = [None, None, None, None, None, None, None, None];
-
-/// Place `pending` in a vacant position. Returns the position and what is
-/// still to be placed.
-fn fill(slot: Option<u64>, pending: Option<u64>) -> (Option<u64>, Option<u64>) {
-    match slot {
-        None => (pending, None),
-        Some(held) => (Some(held), pending),
-    }
-}
-
-/// The position with `ordinal` vacated.
-fn vacate(slot: Option<u64>, ordinal: u64) -> Option<u64> {
-    match slot {
-        Some(held) if held == ordinal => None,
-        other => other,
-    }
-}
-
-fn marks(slot: Option<u64>, ordinal: u64) -> bool {
-    matches!(slot, Some(held) if held == ordinal)
-}
-
-fn vacant(slot: Option<u64>) -> bool {
-    slot.is_none()
-}
 
 /// Whether a route currently forwards.
 #[must_use]
@@ -80,7 +44,7 @@ pub enum RouteClosure {
     /// A declared monitor tripped for its setup condition.
     Tripped {
         /// Setup index of the monitor.
-        monitor: u8,
+        monitor: usize,
         /// Trip condition reported by the monitor.
         condition: u32,
     },
@@ -100,71 +64,83 @@ impl PartialEq for RouteClosure {
 
 impl Eq for RouteClosure {}
 
-/// One validated static route.
+/// Why the kernel refused an operation on a route or an ordinal.
+/// The kernel is unchanged in every case.
 #[must_use]
 #[derive(Copy, Clone)]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct ForwardRoute {
-    descriptor: RouteDescriptor,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum RouteError {
+    /// No route has this identity.
+    UnknownRoute,
+    /// The route declares no such monitor or trip condition.
+    UndeclaredClosure,
+    /// The ordinal is not live: it was never taken, or was refused, evicted,
+    /// forwarded or discarded.
+    NotLive,
+    /// The ordinal holds no discarded storage: it was never discarded, or was
+    /// already released.
+    NotAwaitingRelease,
+    /// The cause is a denial by an encoding filter the route does not declare.
+    ForeignCause,
 }
 
-impl ForwardRoute {
-    /// Validate one route descriptor.
+#[cfg(not(charon))]
+impl core::fmt::Display for RouteError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            Self::UnknownRoute => "no route has this identity",
+            Self::UndeclaredClosure => "the route declares no such monitor condition",
+            Self::NotLive => "the ordinal is not a live occurrence of the route",
+            Self::NotAwaitingRelease => "the ordinal holds no storage awaiting release",
+            Self::ForeignCause => "the cause names an encoding filter of another route",
+        })
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for RouteError {}
+
+/// One validated static route.
+#[must_use]
+#[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
+pub struct ForwardRoute<const M: usize, const E: usize> {
+    descriptor: RouteDescriptor<M, E>,
+}
+
+impl<const M: usize, const E: usize> ForwardRoute<M, E> {
+    fn monitor_set(monitors: &[Option<u32>; M], index: usize) -> bool {
+        matches!(monitors.get(index), Some(Some(_)))
+    }
+
+    /// A gap exists exactly when a vacancy immediately precedes a declaration.
+    /// The final lookahead is outside the array and cannot be a declaration.
+    fn has_monitor_gap(monitors: &[Option<u32>; M]) -> bool {
+        let mut index: usize = 0;
+        while index < M {
+            let next = index.saturating_add(1);
+            if !Self::monitor_set(monitors, index) && Self::monitor_set(monitors, next) {
+                return true;
+            }
+            index = next;
+        }
+        false
+    }
+
+    /// Validate one route descriptor on its own.
+    /// [`ValidatedStreamerConfig::add_route`] also checks it against the
+    /// deployment's storage and its other routes.
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::InvalidRoute`] when retention exceeds four,
-    /// more than two monitors are declared, retention exceeds capacity, or
-    /// capacity exceeds [`LIVE_LIMIT`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
-    /// };
-    /// let descriptor = RouteDescriptor {
-    ///     id: 1,
-    ///     source: 10,
-    ///     ingress: CarrierLeg::Slot,
-    ///     egress: CarrierLeg::Slot,
-    ///     loan_access: LoanAccess::Held,
-    ///     output_layout: 0,
-    ///     representation: None,
-    ///     encoding_filter: None,
-    ///     max_payload: 64,
-    ///     max_token: 8,
-    ///     envelope_fields: 12,
-    ///     retention: 2,
-    ///     retries: 1,
-    ///     transient: RetryCodes::new([14; 4]),
-    ///     eligible: RetryCodes::new([14; 4]),
-    ///     overflow: OverflowStrategy::Oldest,
-    ///     capacity: 8,
-    ///     monitors: [7, 0],
-    ///     monitor_count: 1,
-    /// };
-    /// # let _ = (CarrierHeader::clone, MetadataEvidence::clone, CarrierBody::Absent, RouteGate::Open);
-    /// # let _ = (OpaqueCarrier::new, EnvelopeCheck::Valid, MetadataReuse::Eligible, EgressDecoding::Exact);
-    /// # let _ = (CoverageChange::Unchanged, ConversionEvidence::Absent, ProtectionClaim::Claimed);
-    /// let route = ForwardRoute::new(descriptor);
-    /// assert!(route.is_ok_and(|r| r.id() == 1 && r.retries() == 1));
-    /// let mut too_many = descriptor;
-    /// too_many.retention = 5;
-    /// assert!(ForwardRoute::new(too_many).err() == Some(StreamerError::InvalidRoute));
-    /// let mut too_wide = descriptor;
-    /// too_wide.capacity = 9;
-    /// assert!(ForwardRoute::new(too_wide).err() == Some(StreamerError::InvalidRoute));
-    /// ```
-    pub fn new(descriptor: RouteDescriptor) -> Result<ForwardRoute, StreamerError> {
-        if descriptor.retention > RETENTION_LIMIT
-            || descriptor.monitor_count > MONITOR_LIMIT
-            || descriptor.retention as u32 > descriptor.capacity
-            || descriptor.capacity > LIVE_LIMIT
-        {
-            Err(StreamerError::InvalidRoute)
+    /// [`RouteConfigError::RetentionExceedsCapacity`] when more reservations
+    /// are retained than the route has forward slots, then
+    /// [`RouteConfigError::SparseMonitors`] for a gap in the monitor list.
+    pub fn new(descriptor: RouteDescriptor<M, E>) -> Result<ForwardRoute<M, E>, RouteConfigError> {
+        if descriptor.queue.retention > descriptor.queue.capacity {
+            Err(RouteConfigError::RetentionExceedsCapacity)
+        } else if Self::has_monitor_gap(&descriptor.monitors) {
+            Err(RouteConfigError::SparseMonitors)
         } else {
             Ok(ForwardRoute { descriptor })
         }
@@ -172,123 +148,131 @@ impl ForwardRoute {
 
     /// Route identity.
     #[must_use]
-    pub fn id(&self) -> u32 {
+    pub const fn id(&self) -> u32 {
         self.descriptor.id
     }
 
-    pub(crate) fn egress(&self) -> CarrierLeg {
-        self.descriptor.egress
+    pub(crate) const fn egress(&self) -> CarrierLeg {
+        self.descriptor.path.egress
     }
 
-    pub(crate) fn transient(&self) -> RetryCodes {
-        self.descriptor.transient
+    pub(crate) const fn transient(&self) -> RetryCodes {
+        self.descriptor.retry.transient
     }
 
-    pub(crate) fn eligible(&self) -> RetryCodes {
-        self.descriptor.eligible
+    pub(crate) const fn eligible(&self) -> RetryCodes {
+        self.descriptor.retry.eligible
     }
 
     /// Retries permitted after the first attempt.
     #[must_use]
-    pub fn retries(&self) -> u8 {
-        self.descriptor.retries
-    }
-
-    pub(crate) fn source_key(&self) -> u64 {
-        self.descriptor.source
+    pub const fn retries(&self) -> u8 {
+        self.descriptor.retry.retries
     }
 
     /// Whether this route reserves the frame's exact source address.
     #[must_use]
-    pub fn reserves(&self, frame: &OpaqueCarrier) -> bool {
+    pub const fn reserves(&self, frame: &OpaqueCarrier) -> bool {
         frame.source() == self.descriptor.source
     }
 
     /// Payload check. Only serialized carriers meet the encoding filter.
-    #[must_use]
-    pub fn check_body(&self, body: &CarrierBody) -> Option<StreamerError> {
+    ///
+    /// # Errors
+    ///
+    /// [`ForwardError::LoanRejected`] for a loan the route cannot forward and
+    /// [`ForwardError::EncodingDenied`] for an encoding outside the filter.
+    pub fn check_body(&self, body: &CarrierBody) -> Result<(), ForwardError> {
         match body {
-            CarrierBody::Absent => None,
+            CarrierBody::Absent => Ok(()),
             CarrierBody::Loaned {
                 representation,
                 extent,
                 initialized,
             } => {
-                let declared =
-                    matches!(self.descriptor.representation, Some(r) if r == *representation);
+                let path = self.descriptor.path;
+                let declared = matches!(self.descriptor.payload.representation, Some(r) if r == *representation);
                 if declared
                     && *initialized >= *extent
-                    && matches!(self.descriptor.ingress, CarrierLeg::Slot)
-                    && matches!(self.descriptor.egress, CarrierLeg::Slot)
-                    && !matches!(self.descriptor.loan_access, LoanAccess::Invalid)
+                    && matches!(path.ingress, CarrierLeg::Slot)
+                    && matches!(path.egress, CarrierLeg::Slot)
+                    && !matches!(path.loan_access, LoanAccess::Invalid)
                 {
-                    None
+                    Ok(())
                 } else {
-                    Some(StreamerError::LoanRejected)
+                    Err(ForwardError::LoanRejected)
                 }
             }
-            CarrierBody::Serialized { encoding, .. } => match self.descriptor.encoding_filter {
-                None => None,
-                Some(filter) => {
-                    let [first, second] = filter.accepted;
-                    if first == *encoding || second == *encoding {
-                        None
-                    } else {
-                        Some(StreamerError::EncodingDenied {
-                            filter: filter.filter,
-                        })
+            CarrierBody::Serialized { encoding, .. } => {
+                match &self.descriptor.payload.encoding_filter {
+                    None => Ok(()),
+                    Some(filter) => {
+                        if filter.accepts(*encoding) {
+                            Ok(())
+                        } else {
+                            Err(ForwardError::EncodingDenied {
+                                filter: filter.filter,
+                            })
+                        }
                     }
                 }
-            },
+            }
         }
     }
 
     /// Static admission limits in fixed order: reservation, envelope,
     /// metadata, payload, payload size, token length.
-    #[must_use]
-    pub fn limits(&self, frame: &OpaqueCarrier) -> Option<StreamerError> {
+    ///
+    /// # Errors
+    ///
+    /// The first limit the frame breaks.
+    pub fn check_limits(&self, frame: &OpaqueCarrier) -> Result<(), ForwardError> {
+        let limits = self.descriptor.limits;
         let reserved = self.reserves(frame);
-        if reserved && frame.header_width() > self.descriptor.envelope_fields {
-            return Some(StreamerError::EnvelopeUnrepresentable);
+        if reserved && frame.header_width() > limits.envelope_fields {
+            return Err(ForwardError::EnvelopeUnrepresentable);
         }
         if !reserved {
-            return Some(StreamerError::Unreserved);
+            return Err(ForwardError::Unreserved);
         }
-        if !frame.has_valid_envelope() || frame.fields() > self.descriptor.envelope_fields {
-            return Some(StreamerError::EnvelopeUnrepresentable);
+        if !frame.has_valid_envelope() || frame.fields() > limits.envelope_fields {
+            return Err(ForwardError::EnvelopeUnrepresentable);
         }
         if !frame.metadata_supported() {
-            return Some(StreamerError::MetadataUnsupported);
+            return Err(ForwardError::MetadataUnsupported);
         }
         let body = frame.body();
         match self.check_body(&body) {
-            Some(cause) => Some(cause),
-            None => {
-                if body.size() > self.descriptor.max_payload {
-                    Some(StreamerError::PayloadTooLarge)
-                } else if frame.token_length() > self.descriptor.max_token {
-                    Some(StreamerError::TokenTooLong)
+            Err(cause) => Err(cause),
+            Ok(()) => {
+                if body.size() > limits.max_payload {
+                    Err(ForwardError::PayloadTooLarge)
+                } else if frame.token_length() > limits.max_token {
+                    Err(ForwardError::TokenTooLong)
                 } else {
-                    None
+                    Ok(())
                 }
             }
         }
     }
 
-    /// Route-scoped refusal precedence: expiry, unreadable clock, closed gate,
-    /// then the static limits.
-    #[must_use]
-    pub fn refusal(
+    /// Whole admission check in route-scoped precedence: expiry, unreadable
+    /// clock, closed gate, then the static limits.
+    ///
+    /// # Errors
+    ///
+    /// The first cause that refuses the frame.
+    pub fn check_frame(
         &self,
         frame: &OpaqueCarrier,
         gate: RouteGate,
         wall: Option<u64>,
-    ) -> Option<StreamerError> {
-        match frame.expiry(wall) {
-            Some(cause) => Some(cause),
-            None => match gate {
-                RouteGate::Closed => Some(StreamerError::Gated),
-                RouteGate::Open => self.limits(frame),
+    ) -> Result<(), ForwardError> {
+        match frame.check_expiry(wall) {
+            Err(cause) => Err(cause),
+            Ok(()) => match gate {
+                RouteGate::Closed => Err(ForwardError::Gated),
+                RouteGate::Open => self.check_limits(frame),
             },
         }
     }
@@ -297,76 +281,19 @@ impl ForwardRoute {
     ///
     /// # Errors
     ///
-    /// Returns the first refusal cause from [`ForwardRoute::refusal`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
-    /// };
-    /// let descriptor = RouteDescriptor {
-    ///     id: 1,
-    ///     source: 10,
-    ///     ingress: CarrierLeg::Slot,
-    ///     egress: CarrierLeg::Slot,
-    ///     loan_access: LoanAccess::Held,
-    ///     output_layout: 0,
-    ///     representation: None,
-    ///     encoding_filter: None,
-    ///     max_payload: 64,
-    ///     max_token: 8,
-    ///     envelope_fields: 12,
-    ///     retention: 2,
-    ///     retries: 1,
-    ///     transient: RetryCodes::new([14; 4]),
-    ///     eligible: RetryCodes::new([14; 4]),
-    ///     overflow: OverflowStrategy::Oldest,
-    ///     capacity: 8,
-    ///     monitors: [7, 0],
-    ///     monitor_count: 1,
-    /// };
-    /// let header = CarrierHeader {
-    ///     source: 10,
-    ///     id_high: 1000 << 16,
-    ///     ttl_ms: 50,
-    ///     envelope: EnvelopeCheck::Valid,
-    ///     fields: 6,
-    ///     token_length: 0,
-    /// };
-    /// let evidence = MetadataEvidence {
-    ///     reuse: MetadataReuse::Eligible,
-    ///     raw_decoding: EgressDecoding::Exact,
-    ///     raw_coverage: CoverageChange::Unchanged,
-    ///     conversion: ConversionEvidence::Absent,
-    ///     declared_change: CoverageChange::Unchanged,
-    ///     claim: ProtectionClaim::Unclaimed,
-    ///     layout: 0,
-    /// };
-    /// let body = CarrierBody::Serialized { encoding: 1, length: 3 };
-    /// let route = ForwardRoute::new(descriptor).map_err(|_| "route")?;
-    /// let frame = OpaqueCarrier::new(header, body, evidence).map_err(|_| "header")?;
-    /// let placement = route.admit(&frame, RouteGate::Open, Some(1000)).map_err(|_| "refused")?;
-    /// assert!(placement.destination == CarrierLeg::Slot && placement.copies == 1);
-    /// let gated = route.admit(&frame, RouteGate::Closed, Some(1000));
-    /// assert!(gated.err() == Some(StreamerError::Gated));
-    /// # Ok::<(), &'static str>(())
-    /// ```
+    /// The cause [`ForwardRoute::check_frame`] reports.
     pub fn admit(
         &self,
         frame: &OpaqueCarrier,
         gate: RouteGate,
         wall: Option<u64>,
-    ) -> Result<CarrierPlacement, StreamerError> {
-        match self.refusal(frame, gate, wall) {
-            Some(cause) => Err(cause),
-            None => Ok(frame.placement(
-                self.descriptor.egress,
-                self.descriptor.loan_access,
-                self.descriptor.output_layout,
-            )),
+    ) -> Result<CarrierPlacement, ForwardError> {
+        match self.check_frame(frame, gate, wall) {
+            Err(cause) => Err(cause),
+            Ok(()) => {
+                let path = self.descriptor.path;
+                Ok(frame.placement(path.egress, path.loan_access, path.output_layout))
+            }
         }
     }
 
@@ -377,20 +304,47 @@ impl ForwardRoute {
         match closure {
             RouteClosure::Disabled => true,
             RouteClosure::Tripped { monitor, condition } => {
-                let [first, second] = self.descriptor.monitors;
-                monitor < self.descriptor.monitor_count
-                    && ((monitor == 0 && first == condition)
-                        || (monitor == 1 && second == condition))
+                matches!(self.descriptor.monitors.get(monitor), Some(Some(c)) if *c == condition)
             }
         }
     }
 }
 
+/// Why the reverse reservation refused a transition. It is unchanged.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq, Hash))]
+pub enum ReservationError {
+    /// Another occurrence holds the reservation.
+    Occupied,
+    /// The ordinal does not hold the reservation.
+    NotOwner,
+}
+
+#[cfg(not(charon))]
+impl core::fmt::Display for ReservationError {
+    #[inline]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.pad(match self {
+            Self::Occupied => "another occurrence holds the reverse reservation",
+            Self::NotOwner => "the ordinal does not hold the reverse reservation",
+        })
+    }
+}
+
+#[cfg(not(charon))]
+impl core::error::Error for ReservationError {}
+
 /// The single reverse slot reserved for one outstanding error response.
 ///
 /// Move-only: a reservation cannot be duplicated.
+///
+/// ```compile_fail,E0599
+/// let reverse = up_streamer_core::ReverseReservation::vacant();
+/// let duplicate = reverse.clone();
+/// ```
 #[must_use]
-#[cfg_attr(not(charon), derive(Debug))]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 pub struct ReverseReservation {
     holder: Option<u64>,
 }
@@ -401,20 +355,23 @@ impl ReverseReservation {
     /// # Examples
     ///
     /// ```
-    /// use up_streamer_core::{ReverseReservation, StreamerError};
+    /// use up_streamer_core::{ReservationError, ReverseReservation};
     ///
     /// let mut reverse = ReverseReservation::vacant();
-    /// assert!(reverse.claim(3).is_ok() && reverse.owner() == Some(3));
-    /// assert!(reverse.claim(4) == Err(StreamerError::Full));
-    /// assert!(reverse.release(3).is_ok() && reverse.owner().is_none());
+    /// reverse.claim(3)?;
+    /// assert_eq!(reverse.claim(4), Err(ReservationError::Occupied));
+    /// assert_eq!(reverse.release(4), Err(ReservationError::NotOwner));
+    /// reverse.release(3)?;
+    /// assert_eq!(reverse.owner(), None);
+    /// # Ok::<(), ReservationError>(())
     /// ```
-    pub fn vacant() -> ReverseReservation {
+    pub const fn vacant() -> ReverseReservation {
         ReverseReservation { holder: None }
     }
 
     /// Occurrence currently holding the reservation.
     #[must_use]
-    pub fn owner(&self) -> Option<u64> {
+    pub const fn owner(&self) -> Option<u64> {
         self.holder
     }
 
@@ -422,10 +379,10 @@ impl ReverseReservation {
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::Full`] when another occurrence holds it.
-    pub fn claim(&mut self, ordinal: u64) -> Result<(), StreamerError> {
+    /// [`ReservationError::Occupied`] when an occurrence already holds it.
+    pub fn claim(&mut self, ordinal: u64) -> Result<(), ReservationError> {
         match self.holder {
-            Some(_) => Err(StreamerError::Full),
+            Some(_) => Err(ReservationError::Occupied),
             None => {
                 self.holder = Some(ordinal);
                 Ok(())
@@ -437,14 +394,14 @@ impl ReverseReservation {
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::NothingPending`] when `ordinal` does not hold it.
-    pub fn release(&mut self, ordinal: u64) -> Result<(), StreamerError> {
+    /// [`ReservationError::NotOwner`] when `ordinal` does not hold it.
+    pub fn release(&mut self, ordinal: u64) -> Result<(), ReservationError> {
         match self.holder {
             Some(held) if held == ordinal => {
                 self.holder = None;
                 Ok(())
             }
-            _ => Err(StreamerError::NothingPending),
+            _ => Err(ReservationError::NotOwner),
         }
     }
 }
@@ -468,7 +425,7 @@ pub enum RouteAdmission {
         /// Occurrence ordinal.
         ordinal: u64,
         /// The selected cause.
-        cause: StreamerError,
+        cause: ForwardError,
     },
     /// Taken for immediate preparation.
     Admitted {
@@ -499,7 +456,7 @@ pub enum RouteAdmission {
         /// Evicted occurrence, whose storage awaits release.
         victim: u64,
         /// Cause recorded for the evicted occurrence.
-        victim_cause: StreamerError,
+        victim_cause: ForwardError,
     },
 }
 
@@ -578,93 +535,41 @@ impl RouteAdmission {
 
 impl Eq for RouteAdmission {}
 
-/// Mutable state of one route.
-///
-/// `occupied` counts the live occurrences plus the discarded ones whose
-/// storage awaits release (`debt`). A live occurrence is taken and neither
-/// settled nor discarded; only a live occurrence can be settled.
-#[cfg_attr(not(charon), derive(Debug))]
-struct RouteLane {
-    route: ForwardRoute,
-    reservations: ForwardQueue,
+/// Mutable state of one route: its slot ledger names every ordinal that holds a
+/// forward slot, live or discarded, so occupancy and release debt are derived
+/// from ordinals and are never counted anonymously.
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+struct RouteLane<const S: usize, const R: usize, const M: usize, const E: usize> {
+    route: ForwardRoute<M, E>,
+    reservations: ForwardQueue<R>,
+    slots: SlotLedger<S>,
     closure: Option<RouteClosure>,
     losses: LossCounters,
     next: u64,
-    occupied: u32,
-    debt: u32,
-    live: LiveSlots,
 }
 
-impl RouteLane {
-    fn new(route: ForwardRoute) -> RouteLane {
-        RouteLane {
-            route,
-            reservations: ForwardQueue::with_bound(route.descriptor.retention),
-            closure: None,
-            losses: LossCounters::new(match route.descriptor.encoding_filter {
-                Some(filter) => Some(filter.filter),
-                None => None,
-            }),
-            next: 0,
-            occupied: 0,
-            debt: 0,
-            live: NO_LIVE,
+impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S, R, M, E> {
+    /// The empty lane of a route whose bounds fit the lane's storage.
+    fn new(route: ForwardRoute<M, E>) -> Result<Self, RouteConfigError> {
+        if route.descriptor.queue.capacity > S {
+            return Err(RouteConfigError::CapacityExceedsStorage);
         }
-    }
-
-    /// Whether `ordinal` is a live occurrence of this route.
-    fn is_live(&self, ordinal: u64) -> bool {
-        let [a, b, c, d, e, f, g, h] = self.live;
-        marks(a, ordinal)
-            || marks(b, ordinal)
-            || marks(c, ordinal)
-            || marks(d, ordinal)
-            || marks(e, ordinal)
-            || marks(f, ordinal)
-            || marks(g, ordinal)
-            || marks(h, ordinal)
-    }
-
-    /// Whether another occurrence can go live.
-    fn has_vacancy(&self) -> bool {
-        let [a, b, c, d, e, f, g, h] = self.live;
-        vacant(a)
-            || vacant(b)
-            || vacant(c)
-            || vacant(d)
-            || vacant(e)
-            || vacant(f)
-            || vacant(g)
-            || vacant(h)
-    }
-
-    /// Record `ordinal` as live in the first vacant position.
-    fn go_live(&mut self, ordinal: u64) {
-        let [a, b, c, d, e, f, g, h] = self.live;
-        let (a, rest) = fill(a, Some(ordinal));
-        let (b, rest) = fill(b, rest);
-        let (c, rest) = fill(c, rest);
-        let (d, rest) = fill(d, rest);
-        let (e, rest) = fill(e, rest);
-        let (f, rest) = fill(f, rest);
-        let (g, rest) = fill(g, rest);
-        let (h, _) = fill(h, rest);
-        self.live = [a, b, c, d, e, f, g, h];
-    }
-
-    /// `ordinal` is no longer live.
-    fn retire(&mut self, ordinal: u64) {
-        let [a, b, c, d, e, f, g, h] = self.live;
-        self.live = [
-            vacate(a, ordinal),
-            vacate(b, ordinal),
-            vacate(c, ordinal),
-            vacate(d, ordinal),
-            vacate(e, ordinal),
-            vacate(f, ordinal),
-            vacate(g, ordinal),
-            vacate(h, ordinal),
-        ];
+        let reservations = match ForwardQueue::new(route.descriptor.queue.retention) {
+            Ok(queue) => queue,
+            Err(error) => return Err(error),
+        };
+        let filter = match &route.descriptor.payload.encoding_filter {
+            Some(filter) => Some(filter.filter),
+            None => None,
+        };
+        Ok(RouteLane {
+            route,
+            reservations,
+            slots: SlotLedger::new(),
+            closure: None,
+            losses: LossCounters::new(filter),
+            next: 0,
+        })
     }
 
     fn gate(&self) -> RouteGate {
@@ -674,20 +579,25 @@ impl RouteLane {
         }
     }
 
-    /// Account a loss whose storage now awaits release.
-    fn discard(&mut self, cause: StreamerError) {
-        self.losses.record(cause);
-        self.debt = self.debt.saturating_add(1);
-    }
-
-    /// Refuse the incoming frame for lack of retention.
-    fn refuse_full(&mut self, ordinal: u64) -> RouteAdmission {
-        self.discard(StreamerError::Full);
+    /// Refuse the incoming frame `ordinal`: count its cause and keep its slot
+    /// until its storage is released.
+    fn refuse(&mut self, ordinal: u64, cause: ForwardError) -> RouteAdmission {
+        let _counted = self.losses.record(cause);
+        let _taken = self
+            .slots
+            .replace(ForwardSlot::Vacant, ForwardSlot::Discarded(ordinal));
         RouteAdmission::Refused {
             route: self.route.id(),
             ordinal,
-            cause: StreamerError::Full,
+            cause,
         }
+    }
+
+    /// Record the taken occurrence `ordinal` as live.
+    fn go_live(&mut self, ordinal: u64) {
+        let _taken = self
+            .slots
+            .replace(ForwardSlot::Vacant, ForwardSlot::Live(ordinal));
     }
 
     /// Evict the oldest runnable reservation and park the incoming frame,
@@ -699,22 +609,21 @@ impl RouteLane {
         placement: CarrierPlacement,
         wall: Option<u64>,
     ) -> RouteAdmission {
+        let gate = self.gate();
         let victim = match self.reservations.oldest_parked() {
             Some(victim) => victim,
-            None => return self.refuse_full(ordinal),
+            None => return self.refuse(ordinal, ForwardError::Full),
         };
-        let held = match self.reservations.carrier(victim) {
-            Some(held) => held,
-            None => return self.refuse_full(ordinal),
+        let cause = match self.reservations.carrier(victim) {
+            Some(held) => victim_cause(held, gate, wall),
+            None => return self.refuse(ordinal, ForwardError::Full),
         };
-        let cause = victim_cause(&held, self.gate(), wall);
-        match self.reservations.remove(victim) {
-            Ok(()) => {}
-            Err(_) => return self.refuse_full(ordinal),
-        }
-        self.retire(victim);
-        self.discard(cause);
-        match self.reservations.park(ordinal, *frame) {
+        let _removed = self.reservations.remove(victim);
+        let _discarded = self
+            .slots
+            .replace(ForwardSlot::Live(victim), ForwardSlot::Discarded(victim));
+        let _counted = self.losses.record(cause);
+        match self.reservations.park(ordinal, frame) {
             Ok(()) => {
                 self.go_live(ordinal);
                 RouteAdmission::Evicted {
@@ -725,7 +634,7 @@ impl RouteLane {
                     victim_cause: cause,
                 }
             }
-            Err(_) => self.refuse_full(ordinal),
+            Err(_) => self.refuse(ordinal, ForwardError::Full),
         }
     }
 
@@ -737,25 +646,16 @@ impl RouteLane {
     ) -> RouteAdmission {
         let route = self.route.id();
         if matches!(capacity, QueueCapacity::Leave)
-            || self.occupied >= self.route.descriptor.capacity
             || self.next == ORDINAL_MAX
-            || !self.has_vacancy()
+            || self.slots.count(SlotTally::Held) >= self.route.descriptor.queue.capacity
         {
             return RouteAdmission::Deferred { route };
         }
         let ordinal = self.next;
         self.next = ordinal.saturating_add(1);
-        self.occupied = self.occupied.saturating_add(1);
         let placement = match self.route.admit(frame, self.gate(), wall) {
             Ok(placement) => placement,
-            Err(cause) => {
-                self.discard(cause);
-                return RouteAdmission::Refused {
-                    route,
-                    ordinal,
-                    cause,
-                };
-            }
+            Err(cause) => return self.refuse(ordinal, cause),
         };
         if !matches!(capacity, QueueCapacity::Full) {
             self.go_live(ordinal);
@@ -765,7 +665,7 @@ impl RouteLane {
                 placement,
             };
         }
-        match self.reservations.park(ordinal, *frame) {
+        match self.reservations.park(ordinal, frame) {
             Ok(()) => {
                 self.go_live(ordinal);
                 RouteAdmission::Parked {
@@ -774,91 +674,283 @@ impl RouteLane {
                     placement,
                 }
             }
-            Err(_) => match self.route.descriptor.overflow {
+            Err(_) => match self.route.descriptor.queue.overflow {
                 OverflowStrategy::Oldest => self.evict(frame, ordinal, placement, wall),
-                OverflowStrategy::Newest | OverflowStrategy::Atomic => self.refuse_full(ordinal),
+                OverflowStrategy::Newest | OverflowStrategy::Atomic => {
+                    self.refuse(ordinal, ForwardError::Full)
+                }
             },
         }
     }
 
-    /// Retire a live occurrence and free its reservation, if it holds one.
-    /// Anything else (never taken, refused, evicted or already settled) is
-    /// refused and changes nothing.
-    fn unreserve(&mut self, ordinal: u64) -> Result<(), StreamerError> {
-        if !self.is_live(ordinal) {
-            return Err(StreamerError::NothingPending);
-        }
-        self.retire(ordinal);
-        let _held = self.reservations.remove(ordinal);
-        Ok(())
-    }
-
-    fn forwarded(&mut self, ordinal: u64) -> Result<(), StreamerError> {
-        match self.unreserve(ordinal) {
-            Ok(()) => {
-                self.occupied = self.occupied.saturating_sub(1);
-                Ok(())
-            }
-            Err(cause) => Err(cause),
+    fn forwarded(&mut self, ordinal: u64) -> Result<(), RouteError> {
+        if self
+            .slots
+            .replace(ForwardSlot::Live(ordinal), ForwardSlot::Vacant)
+        {
+            let _reserved = self.reservations.remove(ordinal);
+            Ok(())
+        } else {
+            Err(RouteError::NotLive)
         }
     }
 
-    /// Discard a live occurrence with a cause from this route's loss domain.
-    fn discard_live(&mut self, ordinal: u64, cause: StreamerError) -> Result<(), StreamerError> {
-        let mut losses = self.losses;
-        if !losses.record(cause) {
-            return Err(StreamerError::InvalidRoute);
+    fn discard(&mut self, ordinal: u64, cause: ForwardError) -> Result<(), RouteError> {
+        if !self.losses.covers(cause) {
+            return Err(RouteError::ForeignCause);
         }
-        match self.unreserve(ordinal) {
-            Ok(()) => {
-                self.losses = losses;
-                self.debt = self.debt.saturating_add(1);
-                Ok(())
-            }
-            Err(error) => Err(error),
+        if self
+            .slots
+            .replace(ForwardSlot::Live(ordinal), ForwardSlot::Discarded(ordinal))
+        {
+            let _reserved = self.reservations.remove(ordinal);
+            let _counted = self.losses.record(cause);
+            Ok(())
+        } else {
+            Err(RouteError::NotLive)
         }
     }
 
-    fn release(&mut self) -> Result<(), StreamerError> {
-        if self.debt == 0 || self.occupied == 0 {
-            return Err(StreamerError::NothingPending);
+    fn release(&mut self, ordinal: u64) -> Result<(), RouteError> {
+        if self
+            .slots
+            .replace(ForwardSlot::Discarded(ordinal), ForwardSlot::Vacant)
+        {
+            Ok(())
+        } else {
+            Err(RouteError::NotAwaitingRelease)
         }
-        self.debt = self.debt.saturating_sub(1);
-        self.occupied = self.occupied.saturating_sub(1);
-        Ok(())
     }
 
-    fn close(&mut self, closure: RouteClosure) -> Result<RouteGate, StreamerError> {
+    fn close(&mut self, closure: RouteClosure) -> Result<RouteClosure, RouteError> {
         if !self.route.declares(closure) {
-            return Err(StreamerError::InvalidRoute);
+            return Err(RouteError::UndeclaredClosure);
         }
-        if self.closure.is_none() {
-            self.closure = Some(closure);
+        match self.closure {
+            Some(first) => Ok(first),
+            None => {
+                self.closure = Some(closure);
+                Ok(closure)
+            }
         }
-        Ok(RouteGate::Closed)
     }
 }
 
-/// The Streamer kernel: up to two static routes and their state.
+/// What a lane search looks for.
+#[derive(Copy, Clone)]
+enum LaneKey {
+    /// The route with this identity.
+    Id(u32),
+    /// The route reserving this source address.
+    Source(u64),
+    /// A free position.
+    Free,
+}
+
+/// The lanes of up to `N` routes.
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+struct LaneTable<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize> {
+    lanes: [Option<RouteLane<S, R, M, E>>; N],
+}
+
+fn lane_matches<const S: usize, const R: usize, const M: usize, const E: usize>(
+    lane: &Option<RouteLane<S, R, M, E>>,
+    key: LaneKey,
+) -> bool {
+    match lane {
+        Some(lane) => match key {
+            LaneKey::Id(id) => lane.route.descriptor.id == id,
+            LaneKey::Source(source) => lane.route.descriptor.source == source,
+            LaneKey::Free => false,
+        },
+        None => matches!(key, LaneKey::Free),
+    }
+}
+
+impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize>
+    LaneTable<N, S, R, M, E>
+{
+    // `from_fn`, not `[const { None }; N]`: the pinned Aeneas has no translation
+    // of a repeated generic constant, and a lane is not `Copy`.
+    fn new() -> Self {
+        LaneTable {
+            lanes: core::array::from_fn(|_| None),
+        }
+    }
+
+    /// Position of the first lane that matches `key`.
+    fn find(&self, key: LaneKey) -> Option<usize> {
+        let mut index: usize = 0;
+        while index < N {
+            match self.lanes.get(index) {
+                Some(lane) if lane_matches(lane, key) => return Some(index),
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        None
+    }
+
+    fn lane(&self, key: LaneKey) -> Option<&RouteLane<S, R, M, E>> {
+        match self.find(key) {
+            Some(index) => match self.lanes.get(index) {
+                Some(Some(lane)) => Some(lane),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+
+    fn lane_mut(&mut self, key: LaneKey) -> Option<&mut RouteLane<S, R, M, E>> {
+        match self.find(key) {
+            Some(index) => match self.lanes.get_mut(index) {
+                Some(Some(lane)) => Some(lane),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+}
+
+/// A checked deployment of up to `N` routes with unique identities and
+/// distinct reserved source addresses.
 ///
-/// Move-only: live route state cannot be duplicated.
+/// Each route has storage for `S` forward slots and `R` retained reservations,
+/// and declares up to `M` monitors and `E` filtered encodings.
+/// [`UStreamerKernel::new`] consumes it. The setup table is move-only.
+///
+/// ```compile_fail,E0599
+/// let config = up_streamer_core::ValidatedStreamerConfig::<1, 3, 1, 2, 0>::new();
+/// let duplicate = config.clone();
+/// ```
 #[must_use]
-#[cfg_attr(not(charon), derive(Debug))]
-pub struct UStreamerKernel {
-    primary: RouteLane,
-    secondary: Option<RouteLane>,
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct ValidatedStreamerConfig<
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const E: usize,
+> {
+    table: LaneTable<N, S, R, M, E>,
+}
+
+#[cfg(not(charon))]
+impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize> Default
+    for ValidatedStreamerConfig<N, S, R, M, E>
+{
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize>
+    ValidatedStreamerConfig<N, S, R, M, E>
+{
+    /// A deployment without routes.
+    pub fn new() -> Self {
+        ValidatedStreamerConfig {
+            table: LaneTable::new(),
+        }
+    }
+
+    /// Check a route and add it to the deployment.
+    ///
+    /// # Errors
+    ///
+    /// A [`RouteConfigError`] naming the first bound or uniqueness rule the
+    /// route breaks. The deployment is then unchanged.
+    pub fn add_route(&mut self, descriptor: RouteDescriptor<M, E>) -> Result<(), RouteConfigError> {
+        let route = match ForwardRoute::new(descriptor) {
+            Ok(route) => route,
+            Err(error) => return Err(error),
+        };
+        if self.table.find(LaneKey::Id(route.descriptor.id)).is_some() {
+            return Err(RouteConfigError::DuplicateId);
+        }
+        if self
+            .table
+            .find(LaneKey::Source(route.descriptor.source))
+            .is_some()
+        {
+            return Err(RouteConfigError::DuplicateSource);
+        }
+        let lane = match RouteLane::new(route) {
+            Ok(lane) => lane,
+            Err(error) => return Err(error),
+        };
+        match self.table.find(LaneKey::Free) {
+            Some(index) => match self.table.lanes.get_mut(index) {
+                Some(position) => {
+                    *position = Some(lane);
+                    Ok(())
+                }
+                None => Err(RouteConfigError::DeploymentFull),
+            },
+            None => Err(RouteConfigError::DeploymentFull),
+        }
+    }
+
+    /// The deployed route with this identity, if any.
+    #[must_use]
+    pub fn route(&self, id: u32) -> Option<&ForwardRoute<M, E>> {
+        match self.table.lane(LaneKey::Id(id)) {
+            Some(lane) => Some(&lane.route),
+            None => None,
+        }
+    }
+}
+
+/// The Streamer kernel: up to `N` static routes and their state.
+///
+/// # Worker coordination
+///
+/// This kernel has no submit-start or submit-finish transition. A parked
+/// ordinal stays eligible for eviction even while an external worker sends
+/// it. Serialize submission and settlement with ingress on that route.
+/// Otherwise an [`OverflowStrategy::Oldest`] eviction can count the victim
+/// as lost and a subsequent `forwarded` call will return [`RouteError::NotLive`].
+/// Invoking a separate [`ForwardQueue`] does not protect this private queue.
+///
+/// The parameters are those of [`ValidatedStreamerConfig`]; name them once in a
+/// type alias. Move-only: live route state cannot be duplicated.
+///
+/// ```compile_fail,E0599
+/// use up_streamer_core::{UStreamerKernel, ValidatedStreamerConfig};
+///
+/// let kernel = UStreamerKernel::new(ValidatedStreamerConfig::<2, 8, 4, 1, 1>::new());
+/// let duplicate = kernel.clone();
+/// ```
+///
+/// Storage is released by ordinal, so an anonymous release does not compile:
+///
+/// ```compile_fail,E0061
+/// use up_streamer_core::{UStreamerKernel, ValidatedStreamerConfig};
+///
+/// let mut kernel = UStreamerKernel::new(ValidatedStreamerConfig::<2, 8, 4, 1, 1>::new());
+/// let released = kernel.release(1);
+/// ```
+#[must_use]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub struct UStreamerKernel<
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const E: usize,
+> {
+    table: LaneTable<N, S, R, M, E>,
     unreserved_total: u32,
 }
 
-impl UStreamerKernel {
-    /// Activate every route of a validated deployment with empty state.
-    pub fn new(deployment: ValidatedStreamerConfig) -> UStreamerKernel {
+impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize>
+    UStreamerKernel<N, S, R, M, E>
+{
+    /// Activate every route of a checked deployment with empty state.
+    pub fn new(deployment: ValidatedStreamerConfig<N, S, R, M, E>) -> Self {
         UStreamerKernel {
-            primary: RouteLane::new(deployment.primary()),
-            secondary: match deployment.secondary() {
-                Some(route) => Some(RouteLane::new(route)),
-                None => None,
-            },
+            table: deployment.table,
             unreserved_total: 0,
         }
     }
@@ -866,118 +958,46 @@ impl UStreamerKernel {
     /// Identity of the route reserving the frame's source, if any.
     #[must_use]
     pub fn route_for(&self, frame: &OpaqueCarrier) -> Option<u32> {
-        if self.primary.route.reserves(frame) {
-            return Some(self.primary.route.id());
+        match self.table.lane(LaneKey::Source(frame.source())) {
+            Some(lane) => Some(lane.route.id()),
+            None => None,
         }
-        if let Some(lane) = &self.secondary {
-            if lane.route.reserves(frame) {
-                return Some(lane.route.id());
-            }
-        }
-        None
     }
 
     /// Take one ingress frame after its capacity sample.
     ///
     /// The reserving route is found before any capacity is taken or any gate
     /// is read. An unreserved frame changes no route. An admitted or retained
-    /// frame is live until it is forwarded or discarded; a full route under
-    /// `Oldest` overflow evicts its oldest runnable reservation, which is no
-    /// longer live. The route defers once its occupancy reaches capacity, its
-    /// ordinals are exhausted, or (never, for a validated route) it already
-    /// tracks [`LIVE_LIMIT`] live occurrences.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use up_streamer_core::{
-    ///     CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    ///     EnvelopeCheck, ForwardRoute, LoanAccess, MetadataEvidence, MetadataReuse, OpaqueCarrier,
-    ///     OverflowStrategy, ProtectionClaim, RetryCodes, RouteDescriptor, RouteGate, StreamerError,
-    ///     QueueCapacity, RouteAdmission, UStreamerKernel, ValidatedStreamerConfig,
-    /// };
-    /// let descriptor = RouteDescriptor {
-    ///     id: 1,
-    ///     source: 10,
-    ///     ingress: CarrierLeg::Slot,
-    ///     egress: CarrierLeg::Slot,
-    ///     loan_access: LoanAccess::Held,
-    ///     output_layout: 0,
-    ///     representation: None,
-    ///     encoding_filter: None,
-    ///     max_payload: 64,
-    ///     max_token: 8,
-    ///     envelope_fields: 12,
-    ///     retention: 2,
-    ///     retries: 1,
-    ///     transient: RetryCodes::new([14; 4]),
-    ///     eligible: RetryCodes::new([14; 4]),
-    ///     overflow: OverflowStrategy::Oldest,
-    ///     capacity: 8,
-    ///     monitors: [7, 0],
-    ///     monitor_count: 1,
-    /// };
-    /// let header = CarrierHeader {
-    ///     source: 10,
-    ///     id_high: 1000 << 16,
-    ///     ttl_ms: 50,
-    ///     envelope: EnvelopeCheck::Valid,
-    ///     fields: 6,
-    ///     token_length: 0,
-    /// };
-    /// let evidence = MetadataEvidence {
-    ///     reuse: MetadataReuse::Eligible,
-    ///     raw_decoding: EgressDecoding::Exact,
-    ///     raw_coverage: CoverageChange::Unchanged,
-    ///     conversion: ConversionEvidence::Absent,
-    ///     declared_change: CoverageChange::Unchanged,
-    ///     claim: ProtectionClaim::Unclaimed,
-    ///     layout: 0,
-    /// };
-    /// let body = CarrierBody::Serialized { encoding: 1, length: 3 };
-    /// # let _ = (ForwardRoute::new, RouteGate::Open, StreamerError::Full);
-    /// let deployment = ValidatedStreamerConfig::new(descriptor, None).map_err(|_| "deployment")?;
-    /// let mut kernel = UStreamerKernel::new(deployment);
-    /// let frame = OpaqueCarrier::new(header, body, evidence).map_err(|_| "header")?;
-    /// let first = kernel.ingest(&frame, QueueCapacity::Full, Some(1000));
-    /// assert!(matches!(first, RouteAdmission::Parked { route: 1, ordinal: 0, .. }));
-    /// assert!(kernel.retained(1) == Some(1) && kernel.occupied(1) == Some(1));
-    /// # Ok::<(), &'static str>(())
-    /// ```
+    /// frame is live until it is forwarded or discarded. A full route under
+    /// `Oldest` overflow evicts its oldest runnable reservation, whose storage
+    /// then awaits release. The route defers once its occupancy reaches its
+    /// capacity or its ordinals are exhausted.
     pub fn ingest(
         &mut self,
         frame: &OpaqueCarrier,
         capacity: QueueCapacity,
         wall: Option<u64>,
     ) -> RouteAdmission {
-        if self.primary.route.reserves(frame) {
-            return self.primary.ingest(frame, capacity, wall);
-        }
-        if let Some(lane) = &mut self.secondary {
-            if lane.route.reserves(frame) {
-                return lane.ingest(frame, capacity, wall);
+        match self.table.lane_mut(LaneKey::Source(frame.source())) {
+            Some(lane) => lane.ingest(frame, capacity, wall),
+            None => {
+                self.unreserved_total = self.unreserved_total.saturating_add(1);
+                RouteAdmission::Unreserved
             }
         }
-        self.unreserved_total = self.unreserved_total.saturating_add(1);
-        RouteAdmission::Unreserved
     }
 
-    /// Latch the first declared closure of a route. Later closures keep the first.
+    /// Close a route's gate and return the closure now latched, which is the
+    /// first one declared to the route.
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::InvalidRoute`] for an unknown route or an
-    /// undeclared closure, leaving the gate unchanged.
-    pub fn close(&mut self, route: u32, closure: RouteClosure) -> Result<RouteGate, StreamerError> {
-        if self.primary.route.id() == route {
-            return self.primary.close(closure);
+    /// [`RouteError::UnknownRoute`] and [`RouteError::UndeclaredClosure`].
+    pub fn close(&mut self, route: u32, closure: RouteClosure) -> Result<RouteClosure, RouteError> {
+        match self.table.lane_mut(LaneKey::Id(route)) {
+            Some(lane) => lane.close(closure),
+            None => Err(RouteError::UnknownRoute),
         }
-        if let Some(lane) = &mut self.secondary {
-            if lane.route.id() == route {
-                return lane.close(closure);
-            }
-        }
-        Err(StreamerError::InvalidRoute)
     }
 
     /// Settle a successful transfer of a live occurrence: its reservation and
@@ -985,135 +1005,122 @@ impl UStreamerKernel {
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::InvalidRoute`] for an unknown route and
-    /// [`StreamerError::NothingPending`] when `ordinal` is not live on the
-    /// route (never taken, refused, evicted, forwarded or discarded). Either
-    /// error leaves the kernel unchanged.
-    pub fn forwarded(&mut self, route: u32, ordinal: u64) -> Result<(), StreamerError> {
-        if self.primary.route.id() == route {
-            return self.primary.forwarded(ordinal);
+    /// [`RouteError::UnknownRoute`] and [`RouteError::NotLive`].
+    pub fn forwarded(&mut self, route: u32, ordinal: u64) -> Result<(), RouteError> {
+        match self.table.lane_mut(LaneKey::Id(route)) {
+            Some(lane) => lane.forwarded(ordinal),
+            None => Err(RouteError::UnknownRoute),
         }
-        if let Some(lane) = &mut self.secondary {
-            if lane.route.id() == route {
-                return lane.forwarded(ordinal);
-            }
-        }
-        Err(StreamerError::InvalidRoute)
     }
 
     /// Discard a live occurrence with one named cause. It is no longer live
-    /// and its storage awaits release.
+    /// and its storage awaits [`release`](Self::release).
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::InvalidRoute`] for an unknown route or a
-    /// cause outside the route's loss domain (a configuration error, or a
-    /// denial by a filter the route does not declare), and
-    /// [`StreamerError::NothingPending`] when `ordinal` is not live on the
-    /// route. Either error leaves the kernel unchanged.
+    /// [`RouteError::UnknownRoute`], [`RouteError::ForeignCause`] and
+    /// [`RouteError::NotLive`], checked in that order.
     pub fn discard(
         &mut self,
         route: u32,
         ordinal: u64,
-        cause: StreamerError,
-    ) -> Result<(), StreamerError> {
-        if self.primary.route.id() == route {
-            return self.primary.discard_live(ordinal, cause);
+        cause: ForwardError,
+    ) -> Result<(), RouteError> {
+        match self.table.lane_mut(LaneKey::Id(route)) {
+            Some(lane) => lane.discard(ordinal, cause),
+            None => Err(RouteError::UnknownRoute),
         }
-        if let Some(lane) = &mut self.secondary {
-            if lane.route.id() == route {
-                return lane.discard_live(ordinal, cause);
-            }
-        }
-        Err(StreamerError::InvalidRoute)
     }
 
-    /// Worker release of one discarded frame's storage.
+    /// Release the storage of the refused, evicted or discarded occurrence
+    /// `ordinal` and free its forward slot. Each such ordinal is released
+    /// exactly once.
     ///
     /// # Errors
     ///
-    /// Returns [`StreamerError::InvalidRoute`] for an unknown route and
-    /// [`StreamerError::NothingPending`] when no discarded storage awaits release.
-    pub fn release(&mut self, route: u32) -> Result<(), StreamerError> {
-        if self.primary.route.id() == route {
-            return self.primary.release();
+    /// [`RouteError::UnknownRoute`] and [`RouteError::NotAwaitingRelease`].
+    pub fn release(&mut self, route: u32, ordinal: u64) -> Result<(), RouteError> {
+        match self.table.lane_mut(LaneKey::Id(route)) {
+            Some(lane) => lane.release(ordinal),
+            None => Err(RouteError::UnknownRoute),
         }
-        if let Some(lane) = &mut self.secondary {
-            if lane.route.id() == route {
-                return lane.release();
-            }
-        }
-        Err(StreamerError::InvalidRoute)
     }
 
     /// Saturating Streamer-wide count of unreserved carriers.
     #[must_use]
-    pub fn unreserved(&self) -> u32 {
+    pub const fn unreserved(&self) -> u32 {
         self.unreserved_total
     }
 
-    fn lane(&self, route: u32) -> Option<&RouteLane> {
-        if self.primary.route.id() == route {
-            return Some(&self.primary);
-        }
-        if let Some(lane) = &self.secondary {
-            if lane.route.id() == route {
-                return Some(lane);
-            }
-        }
-        None
-    }
-
     /// Forward slots a route holds: live carriers plus storage awaiting release.
-    #[must_use]
-    pub fn occupied(&self, route: u32) -> Option<u32> {
-        match self.lane(route) {
-            Some(lane) => Some(lane.occupied),
-            None => None,
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn occupied(&self, route: u32) -> Result<usize, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.slots.count(SlotTally::Held)),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 
-    /// Discarded carriers whose storage still awaits release.
-    #[must_use]
-    pub fn awaiting_release(&self, route: u32) -> Option<u32> {
-        match self.lane(route) {
-            Some(lane) => Some(lane.debt),
-            None => None,
+    /// Refused, evicted and discarded carriers whose storage awaits release.
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn awaiting_release(&self, route: u32) -> Result<usize, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.slots.count(SlotTally::Discarded)),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 
     /// Current gate of a route.
-    #[must_use]
-    pub fn gate(&self, route: u32) -> Option<RouteGate> {
-        match self.lane(route) {
-            Some(lane) => Some(lane.gate()),
-            None => None,
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn gate(&self, route: u32) -> Result<RouteGate, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.gate()),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 
-    /// First closure latched on a route.
-    #[must_use]
-    pub fn closure(&self, route: u32) -> Option<RouteClosure> {
-        match self.lane(route) {
-            Some(lane) => lane.closure,
-            None => None,
+    /// First closure latched on a route, or `None` while its gate is open.
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn closure(&self, route: u32) -> Result<Option<RouteClosure>, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.closure),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 
     /// Loss counters of a route.
-    pub fn losses(&self, route: u32) -> Option<LossCounters> {
-        match self.lane(route) {
-            Some(lane) => Some(lane.losses),
-            None => None,
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn losses(&self, route: u32) -> Result<&LossCounters, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(&lane.losses),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 
     /// Retained reservations of a route.
-    #[must_use]
-    pub fn retained(&self, route: u32) -> Option<u8> {
-        match self.lane(route) {
-            Some(lane) => Some(lane.reservations.len()),
-            None => None,
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn retained(&self, route: u32) -> Result<usize, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.reservations.len()),
+            None => Err(RouteError::UnknownRoute),
         }
     }
 }

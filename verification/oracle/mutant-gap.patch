@@ -1,0 +1,10 @@
+--- a/src/queue.rs
++++ b/src/queue.rs
+@@ -228,6 +228,6 @@
+     /// Drop the entry at `gap` and move every later entry one position forward.
+     fn close_gap(&mut self, gap: usize) {
+-        let mut index = gap;
++        let mut index = gap.saturating_add(1);
+         while index < R {
+             let next = index.saturating_add(1);
+             let moved = entry_at(&self.entries, next);

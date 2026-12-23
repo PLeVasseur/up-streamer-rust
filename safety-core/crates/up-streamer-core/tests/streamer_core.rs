@@ -1,22 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(test)]
+// A reference fixture that fails to build is a broken test, not a case to report.
+#![allow(clippy::unreachable)]
 
 //! Admission precedence, placement, retention, eviction, retry and accounting.
 
+use up_core::{RefusalCode, UCode, UUID};
 use up_streamer_core::{
     failure_disposition, retry_disposition, victim_cause, AttemptKey, CarrierBody, CarrierHeader,
     CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange, EgressDecoding,
-    EncodingFilter, EnvelopeCheck, ForwardAttempt, ForwardDisposition, ForwardQueue, ForwardReport,
-    ForwardRoute, LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource,
-    OpaqueCarrier, OverflowStrategy, ProtectionClaim, QueueCapacity, RetryCodes,
-    ReverseReservation, RouteAdmission, RouteClosure, RouteDescriptor, RouteGate, SettlementState,
-    StreamerError, UStreamerKernel, ValidatedStreamerConfig, WorkerLane, WorkerWatchdog,
+    EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError,
+    ForwardQueue, ForwardReport, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
+    MetadataReuse, MetadataSource, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim,
+    QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes, RetryPolicy,
+    ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError, RouteDescriptor,
+    RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, UStreamerKernel,
+    ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
 };
 
-const UNAVAILABLE: u8 = 14;
-const INTERNAL: u8 = 13;
-/// Creation at 1000 ms in the top 48 bits of the UUID.
-const ID_HIGH: u64 = 1000 << 16;
+/// The parent slice's fixed sizes, now one deployment's choice.
+type Config = ValidatedStreamerConfig<2, 8, 4, 2, 2>;
+type Kernel = UStreamerKernel<2, 8, 4, 2, 2>;
+type Descriptor = RouteDescriptor<2, 2>;
+type Route = ForwardRoute<2, 2>;
+
+/// Creation at 1000 ms.
+const CREATED_1000: u64 = 1000 << 16 | 0x7000;
+
+fn refused(code: UCode) -> RefusalCode {
+    match RefusalCode::from_code(code) {
+        Some(status) => status,
+        None => unreachable!("not a success code"),
+    }
+}
+
+fn unavailable() -> RefusalCode {
+    refused(UCode::Unavailable)
+}
+
+fn internal() -> RefusalCode {
+    refused(UCode::Internal)
+}
+
+fn submit(status: RefusalCode, has_room: bool, fuel: u8) -> FailedSubmit {
+    FailedSubmit {
+        status,
+        has_room,
+        fuel,
+    }
+}
 
 fn evidence() -> MetadataEvidence {
     MetadataEvidence {
@@ -33,7 +65,7 @@ fn evidence() -> MetadataEvidence {
 fn header(source: u64, ttl_ms: u32) -> CarrierHeader {
     CarrierHeader {
         source,
-        id_high: ID_HIGH,
+        id: UUID::from_words(CREATED_1000, 1 << 63),
         ttl_ms,
         envelope: EnvelopeCheck::Valid,
         fields: 6,
@@ -55,40 +87,58 @@ fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
     }
 }
 
-fn descriptor(id: u32, source: u64) -> RouteDescriptor {
+fn descriptor(id: u32, source: u64) -> Descriptor {
+    let codes = RetryCodes::new().including(UCode::Unavailable);
     RouteDescriptor {
         id,
         source,
-        ingress: CarrierLeg::Slot,
-        egress: CarrierLeg::Slot,
-        loan_access: LoanAccess::Held,
-        output_layout: 0,
-        representation: Some(9),
-        encoding_filter: None,
-        max_payload: 64,
-        max_token: 8,
-        envelope_fields: 12,
-        retention: 2,
-        retries: 1,
-        transient: RetryCodes::new([UNAVAILABLE; 4]),
-        eligible: RetryCodes::new([UNAVAILABLE; 4]),
-        overflow: OverflowStrategy::Oldest,
-        capacity: 8,
-        monitors: [7, 8],
-        monitor_count: 1,
+        path: RoutePath {
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+        },
+        payload: PayloadPolicy {
+            representation: Some(9),
+            encoding_filter: None,
+        },
+        limits: RouteLimits {
+            max_payload: 64,
+            max_token: 8,
+            envelope_fields: 12,
+        },
+        retry: RetryPolicy {
+            retries: 1,
+            transient: codes,
+            eligible: codes,
+        },
+        queue: QueuePolicy {
+            retention: 2,
+            capacity: 8,
+            overflow: OverflowStrategy::Oldest,
+        },
+        monitors: [Some(7), None],
     }
 }
 
-fn route(descriptor: RouteDescriptor) -> ForwardRoute {
+fn route(descriptor: Descriptor) -> Route {
     match ForwardRoute::new(descriptor) {
         Ok(route) => route,
         Err(_) => unreachable!("reference route"),
     }
 }
 
-fn kernel(primary: RouteDescriptor, secondary: Option<RouteDescriptor>) -> UStreamerKernel {
-    match ValidatedStreamerConfig::new(primary, secondary) {
-        Ok(config) => UStreamerKernel::new(config),
+fn deploy<const L: usize>(routes: [Descriptor; L]) -> Result<Config, RouteConfigError> {
+    let mut config = Config::new();
+    for descriptor in routes {
+        config.add_route(descriptor)?;
+    }
+    Ok(config)
+}
+
+fn kernel<const L: usize>(routes: [Descriptor; L]) -> Kernel {
+    match deploy(routes) {
+        Ok(config) => Kernel::new(config),
         Err(_) => unreachable!("reference deployment"),
     }
 }
@@ -101,11 +151,11 @@ fn carrier_rejects_unrecognizable_headers() {
     long.fields = 13;
     assert!(
         OpaqueCarrier::new(short, CarrierBody::Absent, evidence()).err()
-            == Some(StreamerError::Malformed)
+            == Some(ForwardError::Malformed)
     );
     assert!(
         OpaqueCarrier::new(long, CarrierBody::Absent, evidence()).err()
-            == Some(StreamerError::Malformed)
+            == Some(ForwardError::Malformed)
     );
     let c = carrier(5, 0, serialized(3));
     assert!(c.source() == 5 && c.created_ms() == 1000 && c.body() == serialized(3));
@@ -121,10 +171,12 @@ fn carrier_rejects_unrecognizable_headers() {
 #[test]
 fn expiry_precedence_and_boundaries() {
     let c = carrier(1, 50, CarrierBody::Absent);
-    assert!(c.expiry(None) == Some(StreamerError::ClockUnreadable));
-    assert!(c.expiry(Some(1050)).is_none());
-    assert!(c.expiry(Some(1051)) == Some(StreamerError::Expired));
-    assert!(carrier(1, 0, CarrierBody::Absent).expiry(None).is_none());
+    assert!(c.check_expiry(None) == Err(ForwardError::ClockUnreadable));
+    assert!(c.check_expiry(Some(1050)).is_ok());
+    assert!(c.check_expiry(Some(1051)) == Err(ForwardError::Expired));
+    assert!(carrier(1, 0, CarrierBody::Absent)
+        .check_expiry(None)
+        .is_ok());
 }
 
 #[test]
@@ -136,9 +188,15 @@ fn equality_is_structural() {
     );
     assert!(ProtectionClaim::Claimed != ProtectionClaim::Unclaimed);
     assert!(MetadataSource::Reused != MetadataSource::Converted);
-    assert!(StreamerError::Failed { status: 3 } != StreamerError::Failed { status: 4 });
     assert!(
-        StreamerError::EncodingDenied { filter: 2 } == StreamerError::EncodingDenied { filter: 2 }
+        ForwardError::Failed {
+            status: refused(UCode::NotFound)
+        } != ForwardError::Failed {
+            status: refused(UCode::Aborted)
+        }
+    );
+    assert!(
+        ForwardError::EncodingDenied { filter: 2 } == ForwardError::EncodingDenied { filter: 2 }
     );
     assert!(SettlementState::Parked != SettlementState::Invoked);
     assert!(QueueCapacity::Full != QueueCapacity::Leave);
@@ -149,11 +207,10 @@ fn equality_is_structural() {
             condition: 7
         } != RouteClosure::Disabled
     );
-    assert!(WorkerLane::Primary != WorkerLane::Secondary);
     assert!(
         ForwardDisposition::Retain
             != ForwardDisposition::Discard {
-                cause: StreamerError::Full
+                cause: ForwardError::Full
             }
     );
     assert!(RouteAdmission::Unreserved != RouteAdmission::Deferred { route: 1 });
@@ -162,18 +219,14 @@ fn equality_is_structural() {
 #[test]
 fn route_validation_bounds() {
     let mut d = descriptor(1, 1);
-    d.retention = 5;
-    d.capacity = 9;
-    assert!(ForwardRoute::new(d).err() == Some(StreamerError::InvalidRoute));
+    d.queue.capacity = 1;
+    assert!(ForwardRoute::new(d).err() == Some(RouteConfigError::RetentionExceedsCapacity));
     let mut d = descriptor(1, 1);
-    d.monitor_count = 3;
-    assert!(ForwardRoute::new(d).err() == Some(StreamerError::InvalidRoute));
+    d.queue.retention = 5;
+    assert!(deploy([d]).err() == Some(RouteConfigError::RetentionExceedsStorage));
     let mut d = descriptor(1, 1);
-    d.capacity = 1;
-    assert!(ForwardRoute::new(d).err() == Some(StreamerError::InvalidRoute));
-    let mut d = descriptor(1, 1);
-    d.capacity = 9;
-    assert!(ForwardRoute::new(d).err() == Some(StreamerError::InvalidRoute));
+    d.queue.capacity = 9;
+    assert!(deploy([d]).err() == Some(RouteConfigError::CapacityExceedsStorage));
     let r = route(descriptor(4, 1));
     assert!(r.id() == 4 && r.retries() == 1);
 }
@@ -196,23 +249,21 @@ fn payload_checks_loans_and_filters() {
         extent: 8,
         initialized: 8,
     };
-    assert!(r.check_body(&good).is_none() && r.check_body(&CarrierBody::Absent).is_none());
-    assert!(r.check_body(&short) == Some(StreamerError::LoanRejected));
-    assert!(r.check_body(&foreign) == Some(StreamerError::LoanRejected));
+    assert!(r.check_body(&good).is_ok() && r.check_body(&CarrierBody::Absent).is_ok());
+    assert!(r.check_body(&short) == Err(ForwardError::LoanRejected));
+    assert!(r.check_body(&foreign) == Err(ForwardError::LoanRejected));
     let mut d = descriptor(1, 1);
-    d.encoding_filter = Some(EncodingFilter {
+    d.payload.encoding_filter = Some(EncodingFilter {
         filter: 6,
-        accepted: [2, 3],
+        accepted: [Some(2), Some(3)],
     });
     let filtered = route(d);
-    assert!(
-        filtered.check_body(&serialized(1)) == Some(StreamerError::EncodingDenied { filter: 6 })
-    );
+    assert!(filtered.check_body(&serialized(1)) == Err(ForwardError::EncodingDenied { filter: 6 }));
     let ok = CarrierBody::Serialized {
         encoding: 3,
         length: 1,
     };
-    assert!(filtered.check_body(&ok).is_none());
+    assert!(filtered.check_body(&ok).is_ok());
 }
 
 #[test]
@@ -220,39 +271,39 @@ fn limits_follow_the_fixed_order() {
     let r = route(descriptor(1, 1));
     assert!(r.reserves(&carrier(1, 0, CarrierBody::Absent)));
     assert!(!r.reserves(&carrier(2, 0, CarrierBody::Absent)));
-    assert!(r.limits(&carrier(2, 0, CarrierBody::Absent)) == Some(StreamerError::Unreserved));
+    assert!(r.check_limits(&carrier(2, 0, CarrierBody::Absent)) == Err(ForwardError::Unreserved));
     let mut h = header(1, 0);
     h.envelope = EnvelopeCheck::Invalid;
     let bad = match OpaqueCarrier::new(h, CarrierBody::Absent, evidence()) {
         Ok(c) => c,
         Err(_) => unreachable!("well-sized header"),
     };
-    assert!(r.limits(&bad) == Some(StreamerError::EnvelopeUnrepresentable));
+    assert!(r.check_limits(&bad) == Err(ForwardError::EnvelopeUnrepresentable));
     let mut m = evidence();
     m.raw_decoding = EgressDecoding::Mismatch;
     let unsupported = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
         Ok(c) => c,
         Err(_) => unreachable!("well-sized header"),
     };
-    assert!(r.limits(&unsupported) == Some(StreamerError::MetadataUnsupported));
-    assert!(r.limits(&carrier(1, 0, serialized(65))) == Some(StreamerError::PayloadTooLarge));
+    assert!(r.check_limits(&unsupported) == Err(ForwardError::MetadataUnsupported));
+    assert!(r.check_limits(&carrier(1, 0, serialized(65))) == Err(ForwardError::PayloadTooLarge));
     let mut t = header(1, 0);
     t.token_length = 9;
     let long = match OpaqueCarrier::new(t, CarrierBody::Absent, evidence()) {
         Ok(c) => c,
         Err(_) => unreachable!("well-sized header"),
     };
-    assert!(r.limits(&long) == Some(StreamerError::TokenTooLong));
-    assert!(r.limits(&carrier(1, 0, serialized(64))).is_none());
+    assert!(r.check_limits(&long) == Err(ForwardError::TokenTooLong));
+    assert!(r.check_limits(&carrier(1, 0, serialized(64))).is_ok());
 }
 
 #[test]
 fn refusal_and_admission_placement() {
     let r = route(descriptor(1, 1));
     let c = carrier(1, 10, serialized(4));
-    assert!(r.refusal(&c, RouteGate::Open, None) == Some(StreamerError::ClockUnreadable));
-    assert!(r.refusal(&c, RouteGate::Closed, Some(1000)) == Some(StreamerError::Gated));
-    assert!(r.refusal(&c, RouteGate::Closed, Some(2000)) == Some(StreamerError::Expired));
+    assert!(r.check_frame(&c, RouteGate::Open, None) == Err(ForwardError::ClockUnreadable));
+    assert!(r.check_frame(&c, RouteGate::Closed, Some(1000)) == Err(ForwardError::Gated));
+    assert!(r.check_frame(&c, RouteGate::Closed, Some(2000)) == Err(ForwardError::Expired));
     let placement = r.admit(&c, RouteGate::Open, Some(1000));
     let expected = CarrierPlacement {
         layout: 0,
@@ -304,92 +355,175 @@ fn declared_closures() {
 
 #[test]
 fn retry_codes_membership() {
-    let codes = RetryCodes::new([UNAVAILABLE, INTERNAL, 200, 200]);
-    assert!(codes.contains(UNAVAILABLE) && codes.contains(INTERNAL));
-    assert!(!codes.contains(200) && !codes.contains(3));
+    let codes = RetryCodes::new()
+        .including(UCode::Unavailable)
+        .including(UCode::Internal);
+    assert!(codes.contains(UCode::Unavailable) && codes.contains(UCode::Internal));
+    assert!(!codes.contains(UCode::NotFound) && !RetryCodes::new().contains(UCode::Ok));
 }
 
 #[test]
 fn queue_parks_in_order_and_refuses_when_full() {
-    assert!(ForwardQueue::new(5).err() == Some(StreamerError::InvalidRoute));
-    let mut q = match ForwardQueue::new(2) {
+    assert!(ForwardQueue::<4>::new(5).err() == Some(RouteConfigError::RetentionExceedsStorage));
+    let mut q = match ForwardQueue::<4>::new(2) {
         Ok(q) => q,
         Err(_) => unreachable!("bounded retention"),
     };
     let c = carrier(1, 0, CarrierBody::Absent);
     assert!(q.is_empty() && q.retention() == 2 && q.has_room(7));
-    assert!(q.park(7, c).is_ok() && q.park(8, c).is_ok());
+    assert!(q.park(7, &c).is_ok() && q.park(8, &c).is_ok());
     assert!(q.len() == 2 && q.contains(8) && !q.has_room(9) && q.has_room(7));
-    assert!(q.park(9, c) == Err(StreamerError::Full));
+    assert!(q.park(9, &c) == Err(QueueError::Full));
     assert!(q.oldest_parked() == Some(7));
-    assert!(q.park(7, c).is_ok() && q.oldest_parked() == Some(8));
+    assert!(q.park(7, &c).is_ok() && q.oldest_parked() == Some(8));
     assert!(q.mark_invoked(8).is_ok() && q.stage(8) == Some(SettlementState::Invoked));
     assert!(q.oldest_parked() == Some(7) && q.carrier(7).is_some() && q.carrier(1).is_none());
-    assert!(q.mark_invoked(3) == Err(StreamerError::NothingPending));
-    assert!(q.remove(7).is_ok() && q.remove(7) == Err(StreamerError::NothingPending));
+    assert!(q.mark_invoked(3) == Err(QueueError::NotRetained));
+    assert!(q.remove(7).is_ok() && q.remove(7) == Err(QueueError::NotRetained));
     assert!(q.len() == 1 && q.stage(7).is_none());
+}
+
+#[test]
+fn retry_preserves_the_pending_frame_at_capacity() -> Result<(), Box<dyn core::error::Error>> {
+    let r = route(descriptor(7, 10));
+    let original = carrier(10, 50, serialized(3));
+    let no_deadline = carrier(10, 0, serialized(3));
+    let mut q = ForwardQueue::<2>::new(2)?;
+    q.park(13, &original)?;
+    q.park(14, &no_deadline)?;
+    q.mark_invoked(13)?;
+    let failed = submit(unavailable(), q.has_room(13), 1);
+    assert_eq!(
+        failure_disposition(&r, &original, RouteGate::Open, Some(1020), failed),
+        ForwardDisposition::Retain
+    );
+
+    // A retry moves the stored ticket, even if supplied a different TTL.
+    q.park(13, &no_deadline)?;
+    assert_eq!((q.len(), q.oldest_parked()), (2, Some(14)));
+    assert_eq!(q.stage(13), Some(SettlementState::Parked));
+    let retained = q.carrier(13).ok_or(QueueError::NotRetained)?;
+    assert_eq!(retained, &original);
+    assert_eq!(retained.check_expiry(Some(1050)), Ok(()));
+    assert_eq!(
+        retained.check_expiry(Some(1051)),
+        Err(ForwardError::Expired)
+    );
+    assert_eq!(
+        victim_cause(retained, RouteGate::Open, Some(1051)),
+        ForwardError::Expired
+    );
+    assert_eq!(no_deadline.check_expiry(Some(1051)), Ok(()));
+
+    // A same-frame retry at capacity also moves exactly one owner.
+    q.mark_invoked(14)?;
+    q.park(14, &no_deadline)?;
+    assert_eq!((q.len(), q.oldest_parked()), (2, Some(13)));
+    assert_eq!(q.carrier(14), Some(&no_deadline));
+    q.remove(13)?;
+    assert_eq!((q.len(), q.oldest_parked()), (1, Some(14)));
+    q.remove(14)?;
+    assert!(q.is_empty());
+    q.park(13, &no_deadline)?;
+    assert_eq!(q.carrier(13), Some(&no_deadline));
+    Ok(())
 }
 
 #[test]
 fn reverse_reservation_is_single_owner() {
     let mut r = ReverseReservation::vacant();
     assert!(r.owner().is_none() && r.claim(3).is_ok() && r.owner() == Some(3));
-    assert!(r.claim(4) == Err(StreamerError::Full));
-    assert!(r.release(4) == Err(StreamerError::NothingPending));
+    assert!(r.claim(4) == Err(ReservationError::Occupied));
+    assert!(r.release(4) == Err(ReservationError::NotOwner));
     assert!(r.release(3).is_ok() && r.owner().is_none());
 }
 
 #[test]
 fn retry_and_failure_dispositions() {
     let r = route(descriptor(1, 1));
-    assert!(retry_disposition(&r, UNAVAILABLE, true, 1) == ForwardDisposition::Retain);
+    assert!(retry_disposition(&r, submit(unavailable(), true, 1)) == ForwardDisposition::Retain);
     assert!(
-        retry_disposition(&r, UNAVAILABLE, false, 1)
+        retry_disposition(&r, submit(unavailable(), false, 1))
             == ForwardDisposition::Discard {
-                cause: StreamerError::RetentionFull {
-                    status: UNAVAILABLE
+                cause: ForwardError::RetentionFull {
+                    status: unavailable()
                 }
             }
     );
     assert!(
-        retry_disposition(&r, UNAVAILABLE, true, 0)
+        retry_disposition(&r, submit(unavailable(), true, 0))
             == ForwardDisposition::Discard {
-                cause: StreamerError::Failed {
-                    status: UNAVAILABLE
+                cause: ForwardError::Failed {
+                    status: unavailable()
                 }
             }
     );
     let c = carrier(1, 10, CarrierBody::Absent);
     assert!(
-        failure_disposition(&r, &c, RouteGate::Open, Some(5000), INTERNAL, true, 1)
-            == ForwardDisposition::Discard {
-                cause: StreamerError::Expired
-            }
+        failure_disposition(
+            &r,
+            &c,
+            RouteGate::Open,
+            Some(5000),
+            submit(internal(), true, 1)
+        ) == ForwardDisposition::Discard {
+            cause: ForwardError::Expired
+        }
     );
     assert!(
-        failure_disposition(&r, &c, RouteGate::Closed, Some(1000), INTERNAL, true, 1)
-            == ForwardDisposition::Discard {
-                cause: StreamerError::GatedFailed { status: INTERNAL }
-            }
+        failure_disposition(
+            &r,
+            &c,
+            RouteGate::Closed,
+            Some(1000),
+            submit(internal(), true, 1)
+        ) == ForwardDisposition::Discard {
+            cause: ForwardError::GatedFailed { status: internal() }
+        }
     );
     assert!(
-        failure_disposition(&r, &c, RouteGate::Open, Some(1000), UNAVAILABLE, true, 1)
-            == ForwardDisposition::Retain
+        failure_disposition(
+            &r,
+            &c,
+            RouteGate::Open,
+            Some(1000),
+            submit(unavailable(), true, 1)
+        ) == ForwardDisposition::Retain
     );
-    assert!(victim_cause(&c, RouteGate::Open, None) == StreamerError::ClockUnreadable);
-    assert!(victim_cause(&c, RouteGate::Closed, Some(1000)) == StreamerError::Gated);
-    assert!(victim_cause(&c, RouteGate::Open, Some(1000)) == StreamerError::Full);
+    assert!(victim_cause(&c, RouteGate::Open, None) == ForwardError::ClockUnreadable);
+    assert!(victim_cause(&c, RouteGate::Closed, Some(1000)) == ForwardError::Gated);
+    assert!(victim_cause(&c, RouteGate::Open, Some(1000)) == ForwardError::Full);
 }
 
 #[test]
 fn reports_and_buckets() {
     assert!(ForwardReport::Success.failure_status().is_none());
-    assert!(ForwardReport::Failure { status: 5 }.failure_status() == Some(5));
-    assert!(ForwardReport::AckLost.failure_status() == Some(UNAVAILABLE));
-    let bucket = StreamerError::Failed { status: 2 };
-    assert!(StreamerError::GatedFailed { status: 9 }.bucket() == bucket);
-    assert!(StreamerError::RetentionFull { status: 9 }.bucket() == bucket);
-    assert!(StreamerError::Gated.bucket() == StreamerError::Gated);
+    assert!(
+        ForwardReport::Failure {
+            status: refused(UCode::NotFound)
+        }
+        .failure_status()
+            == Some(refused(UCode::NotFound))
+    );
+    assert!(ForwardReport::AckLost.failure_status() == Some(unavailable()));
+    let bucket = ForwardError::Failed {
+        status: refused(UCode::Unknown),
+    };
+    assert!(
+        ForwardError::GatedFailed {
+            status: refused(UCode::Aborted)
+        }
+        .bucket()
+            == bucket
+    );
+    assert!(
+        ForwardError::RetentionFull {
+            status: refused(UCode::Aborted)
+        }
+        .bucket()
+            == bucket
+    );
+    assert!(ForwardError::Gated.bucket() == ForwardError::Gated);
 }
 
 #[test]
@@ -407,7 +541,7 @@ fn attempt_plans_fresh_loans() {
     ));
     assert!(ForwardAttempt::plan(&r, 4, 1, &CarrierBody::Absent).copies == 0);
     let mut d = descriptor(3, 1);
-    d.egress = CarrierLeg::Bytes;
+    d.path.egress = CarrierLeg::Bytes;
     let bytes = ForwardAttempt::plan(&route(d), 4, 1, &serialized(2));
     assert!(bytes.loan.is_none() && bytes.copies == 0);
 }
@@ -415,40 +549,46 @@ fn attempt_plans_fresh_loans() {
 #[test]
 fn loss_counters_saturate_per_bucket() {
     let mut l = LossCounters::default();
-    assert!(l.record(StreamerError::Failed { status: 3 }));
-    assert!(l.record(StreamerError::GatedFailed { status: 4 }));
-    assert!(!l.record(StreamerError::InvalidRoute));
-    assert!(l.count(StreamerError::RetentionFull { status: 0 }) == 2);
+    assert!(l.record(ForwardError::Failed {
+        status: refused(UCode::NotFound)
+    }));
+    assert!(l.record(ForwardError::GatedFailed {
+        status: refused(UCode::Aborted)
+    }));
     assert!(
-        l.count(StreamerError::InvalidRoute) == 0
-            && !l.has_overflowed(StreamerError::Failed { status: 1 })
+        l.count(ForwardError::RetentionFull {
+            status: refused(UCode::Internal)
+        }) == 2
     );
+    assert!(!l.has_overflowed(ForwardError::Failed {
+        status: refused(UCode::NotFound)
+    }));
     let mut fresh = LossCounters::new(None);
-    assert!(fresh.record(StreamerError::Expired));
-    assert!(fresh.count(StreamerError::Expired) == 1 && fresh.count(StreamerError::Gated) == 0);
+    assert!(fresh.record(ForwardError::Expired));
+    assert!(fresh.count(ForwardError::Expired) == 1 && fresh.count(ForwardError::Gated) == 0);
 }
 
 #[test]
 fn loss_counters_keep_filter_identities() {
     let mut l = LossCounters::new(Some(6));
-    assert!(l.record(StreamerError::EncodingDenied { filter: 6 }));
-    assert!(l.count(StreamerError::EncodingDenied { filter: 6 }) == 1);
-    assert!(l.count(StreamerError::EncodingDenied { filter: 7 }) == 0);
-    assert!(!l.record(StreamerError::EncodingDenied { filter: 7 }));
+    assert!(l.record(ForwardError::EncodingDenied { filter: 6 }));
+    assert!(l.count(ForwardError::EncodingDenied { filter: 6 }) == 1);
+    assert!(l.count(ForwardError::EncodingDenied { filter: 7 }) == 0);
+    assert!(!l.record(ForwardError::EncodingDenied { filter: 7 }));
     assert!(
-        l.count(StreamerError::EncodingDenied { filter: 7 }) == 0
-            && l.count(StreamerError::EncodingDenied { filter: 6 }) == 1
-            && !l.has_overflowed(StreamerError::EncodingDenied { filter: 7 })
+        l.count(ForwardError::EncodingDenied { filter: 7 }) == 0
+            && l.count(ForwardError::EncodingDenied { filter: 6 }) == 1
+            && !l.has_overflowed(ForwardError::EncodingDenied { filter: 7 })
     );
     let mut unbound = LossCounters::new(None);
-    assert!(!unbound.record(StreamerError::EncodingDenied { filter: 6 }));
-    assert!(unbound.count(StreamerError::EncodingDenied { filter: 6 }) == 0);
+    assert!(!unbound.record(ForwardError::EncodingDenied { filter: 6 }));
+    assert!(unbound.count(ForwardError::EncodingDenied { filter: 6 }) == 0);
     let mut d = descriptor(1, 10);
-    d.encoding_filter = Some(EncodingFilter {
+    d.payload.encoding_filter = Some(EncodingFilter {
         filter: 6,
-        accepted: [2, 3],
+        accepted: [Some(2), Some(3)],
     });
-    let mut k = kernel(d, None);
+    let mut k = kernel([d]);
     assert!(matches!(
         k.ingest(
             &carrier(10, 0, serialized(3)),
@@ -457,14 +597,13 @@ fn loss_counters_keep_filter_identities() {
         ),
         RouteAdmission::Refused {
             ordinal: 0,
-            cause: StreamerError::EncodingDenied { filter: 6 },
+            cause: ForwardError::EncodingDenied { filter: 6 },
             ..
         }
     ));
     assert!(matches!(
-        k.losses(1),
-        Some(l) if l.count(StreamerError::EncodingDenied { filter: 6 }) == 1
-            && l.count(StreamerError::EncodingDenied { filter: 7 }) == 0
+        k.losses(1), Ok(l) if l.count(ForwardError::EncodingDenied { filter: 6 }) == 1
+            && l.count(ForwardError::EncodingDenied { filter: 7 }) == 0
     ));
     assert!(matches!(
         k.ingest(
@@ -474,44 +613,37 @@ fn loss_counters_keep_filter_identities() {
         ),
         RouteAdmission::Admitted { ordinal: 1, .. }
     ));
-    let other = StreamerError::EncodingDenied { filter: 7 };
-    assert!(k.discard(1, 1, other) == Err(StreamerError::InvalidRoute));
-    assert!(k.discard(1, 1, StreamerError::NothingPending) == Err(StreamerError::InvalidRoute));
-    assert!(k.awaiting_release(1) == Some(1) && k.occupied(1) == Some(2));
+    let other = ForwardError::EncodingDenied { filter: 7 };
+    assert!(k.discard(1, 1, other) == Err(RouteError::ForeignCause));
+    assert!(k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(2));
     assert!(k
-        .discard(1, 1, StreamerError::EncodingDenied { filter: 6 })
+        .discard(1, 1, ForwardError::EncodingDenied { filter: 6 })
         .is_ok());
     assert!(matches!(
-        k.losses(1),
-        Some(l) if l.count(StreamerError::EncodingDenied { filter: 6 }) == 2
+        k.losses(1), Ok(l) if l.count(ForwardError::EncodingDenied { filter: 6 }) == 2
             && l.count(other) == 0
     ));
 }
 
 #[test]
 fn config_refuses_duplicates() {
-    let a = descriptor(1, 10);
-    assert!(
-        ValidatedStreamerConfig::new(a, Some(descriptor(1, 11))).err()
-            == Some(StreamerError::DuplicateRoute)
-    );
-    assert!(
-        ValidatedStreamerConfig::new(a, Some(descriptor(2, 10))).err()
-            == Some(StreamerError::DuplicateRoute)
-    );
+    let refusal = |second| deploy([descriptor(1, 10), second]).err();
+    assert!(refusal(descriptor(1, 11)) == Some(RouteConfigError::DuplicateId));
+    assert!(refusal(descriptor(2, 10)) == Some(RouteConfigError::DuplicateSource));
     let mut bad = descriptor(2, 11);
-    bad.retention = 9;
-    assert!(ValidatedStreamerConfig::new(a, Some(bad)).err() == Some(StreamerError::InvalidRoute));
-    let config = match ValidatedStreamerConfig::new(a, Some(descriptor(2, 11))) {
+    bad.queue.retention = 9;
+    assert!(refusal(bad) == Some(RouteConfigError::RetentionExceedsCapacity));
+    let config = match deploy([descriptor(1, 10), descriptor(2, 11)]) {
         Ok(config) => config,
         Err(_) => unreachable!("distinct routes"),
     };
-    assert!(config.primary().id() == 1 && matches!(config.secondary(), Some(r) if r.id() == 2));
+    assert!(matches!(config.route(1), Some(r) if r.id() == 1));
+    assert!(matches!(config.route(2), Some(r) if r.id() == 2) && config.route(3).is_none());
 }
 
 #[test]
 fn kernel_routes_counts_and_defers() {
-    let mut k = kernel(descriptor(1, 10), Some(descriptor(2, 20)));
+    let mut k = kernel([descriptor(1, 10), descriptor(2, 20)]);
     let c = carrier(20, 0, CarrierBody::Absent);
     assert!(
         k.route_for(&c) == Some(2) && k.route_for(&carrier(30, 0, CarrierBody::Absent)).is_none()
@@ -523,7 +655,11 @@ fn kernel_routes_counts_and_defers() {
             None
         ) == RouteAdmission::Unreserved
     );
-    assert!(k.unreserved() == 1 && k.occupied(1) == Some(0) && k.occupied(9).is_none());
+    assert!(
+        k.unreserved() == 1
+            && k.occupied(1) == Ok(0)
+            && k.occupied(9) == Err(RouteError::UnknownRoute)
+    );
     assert!(k.ingest(&c, QueueCapacity::Leave, None) == RouteAdmission::Deferred { route: 2 });
     match k.ingest(&c, QueueCapacity::Available, None) {
         RouteAdmission::Admitted {
@@ -533,27 +669,29 @@ fn kernel_routes_counts_and_defers() {
         } => {}
         _ => unreachable!("admitted"),
     }
-    assert!(k.occupied(2) == Some(1) && k.forwarded(2, 0).is_ok() && k.occupied(2) == Some(0));
-    assert!(k.forwarded(2, 0) == Err(StreamerError::NothingPending));
-    assert!(k.forwarded(5, 0) == Err(StreamerError::InvalidRoute));
+    assert!(k.occupied(2) == Ok(1) && k.forwarded(2, 0).is_ok() && k.occupied(2) == Ok(0));
+    assert!(k.forwarded(2, 0) == Err(RouteError::NotLive));
+    assert!(k.forwarded(5, 0) == Err(RouteError::UnknownRoute));
 }
 
 #[test]
 fn kernel_refuses_and_releases() {
-    let mut k = kernel(descriptor(1, 10), None);
+    let mut k = kernel([descriptor(1, 10)]);
     let big = carrier(10, 0, serialized(1000));
     assert!(matches!(
         k.ingest(&big, QueueCapacity::Available, None),
         RouteAdmission::Refused {
             route: 1,
             ordinal: 0,
-            cause: StreamerError::PayloadTooLarge
+            cause: ForwardError::PayloadTooLarge
         }
     ));
-    assert!(k.awaiting_release(1) == Some(1) && k.occupied(1) == Some(1));
-    assert!(matches!(k.losses(1), Some(l) if l.count(StreamerError::PayloadTooLarge) == 1));
-    assert!(k.release(1).is_ok() && k.release(1) == Err(StreamerError::NothingPending));
-    assert!(k.release(3) == Err(StreamerError::InvalidRoute) && k.occupied(1) == Some(0));
+    assert!(k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(1));
+    assert!(matches!(k.losses(1), Ok(l) if l.count(ForwardError::PayloadTooLarge) == 1));
+    assert!(k.release(1, 1) == Err(RouteError::NotAwaitingRelease));
+    assert!(k.release(1, 0).is_ok());
+    assert!(k.release(1, 0) == Err(RouteError::NotAwaitingRelease));
+    assert!(k.release(3, 0) == Err(RouteError::UnknownRoute) && k.occupied(1) == Ok(0));
     match k.ingest(
         &carrier(10, 0, CarrierBody::Absent),
         QueueCapacity::Available,
@@ -562,15 +700,15 @@ fn kernel_refuses_and_releases() {
         RouteAdmission::Admitted { ordinal: 1, .. } => {}
         _ => unreachable!("admitted"),
     }
-    assert!(k.discard(1, 1, StreamerError::Expired).is_ok() && k.awaiting_release(1) == Some(1));
-    assert!(k.discard(1, 1, StreamerError::Expired) == Err(StreamerError::NothingPending));
-    assert!(k.discard(4, 1, StreamerError::Expired) == Err(StreamerError::InvalidRoute));
+    assert!(k.discard(1, 1, ForwardError::Expired).is_ok() && k.awaiting_release(1) == Ok(1));
+    assert!(k.discard(1, 1, ForwardError::Expired) == Err(RouteError::NotLive));
+    assert!(k.discard(4, 1, ForwardError::Expired) == Err(RouteError::UnknownRoute));
 }
 
 #[test]
 fn kernel_gate_latches_first_closure() {
-    let mut k = kernel(descriptor(1, 10), Some(descriptor(2, 20)));
-    assert!(k.gate(1) == Some(RouteGate::Open) && k.closure(1).is_none());
+    let mut k = kernel([descriptor(1, 10), descriptor(2, 20)]);
+    assert!(k.gate(1) == Ok(RouteGate::Open) && k.closure(1) == Ok(None));
     assert!(
         k.close(
             1,
@@ -578,9 +716,9 @@ fn kernel_gate_latches_first_closure() {
                 monitor: 1,
                 condition: 8
             }
-        ) == Err(StreamerError::InvalidRoute)
+        ) == Err(RouteError::UndeclaredClosure)
     );
-    assert!(k.close(9, RouteClosure::Disabled) == Err(StreamerError::InvalidRoute));
+    assert!(k.close(9, RouteClosure::Disabled) == Err(RouteError::UnknownRoute));
     assert!(
         k.close(
             2,
@@ -588,17 +726,23 @@ fn kernel_gate_latches_first_closure() {
                 monitor: 0,
                 condition: 7
             }
-        ) == Ok(RouteGate::Closed)
+        ) == Ok(RouteClosure::Tripped {
+            monitor: 0,
+            condition: 7
+        })
     );
-    assert!(k.close(2, RouteClosure::Disabled) == Ok(RouteGate::Closed));
+    assert!(
+        k.close(2, RouteClosure::Disabled)
+            == k.closure(2).map(|c| c.unwrap_or(RouteClosure::Disabled))
+    );
     assert!(
         k.closure(2)
-            == Some(RouteClosure::Tripped {
+            == Ok(Some(RouteClosure::Tripped {
                 monitor: 0,
                 condition: 7
-            })
+            }))
     );
-    assert!(k.gate(2) == Some(RouteGate::Closed) && k.gate(9).is_none());
+    assert!(k.gate(2) == Ok(RouteGate::Closed) && k.gate(9) == Err(RouteError::UnknownRoute));
     assert!(matches!(
         k.ingest(
             &carrier(20, 0, CarrierBody::Absent),
@@ -606,7 +750,7 @@ fn kernel_gate_latches_first_closure() {
             None
         ),
         RouteAdmission::Refused {
-            cause: StreamerError::Gated,
+            cause: ForwardError::Gated,
             ..
         }
     ));
@@ -614,7 +758,7 @@ fn kernel_gate_latches_first_closure() {
 
 #[test]
 fn kernel_parks_and_evicts_oldest() {
-    let mut k = kernel(descriptor(1, 10), None);
+    let mut k = kernel([descriptor(1, 10)]);
     let c = carrier(10, 0, CarrierBody::Absent);
     assert!(matches!(
         k.ingest(&c, QueueCapacity::Full, None),
@@ -624,22 +768,31 @@ fn kernel_parks_and_evicts_oldest() {
         k.ingest(&c, QueueCapacity::Full, None),
         RouteAdmission::Parked { ordinal: 1, .. }
     ));
-    assert!(k.retained(1) == Some(2) && k.retained(2).is_none());
+    assert!(k.retained(1) == Ok(2) && k.retained(2) == Err(RouteError::UnknownRoute));
     assert!(matches!(
         k.ingest(&c, QueueCapacity::Full, None),
         RouteAdmission::Evicted {
             ordinal: 2,
             victim: 0,
-            victim_cause: StreamerError::Full,
+            victim_cause: ForwardError::Full,
             ..
         }
     ));
-    assert!(
-        k.retained(1) == Some(2) && k.awaiting_release(1) == Some(1) && k.occupied(1) == Some(3)
-    );
+    assert!(k.retained(1) == Ok(2) && k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(3));
+    // Evicting ordinal 0 records exactly one `Full` loss for the victim. The
+    // newcomer is retained and does not add a second loss bucket entry.
+    assert!(matches!(
+        k.losses(1),
+        Ok(l) if l.count(ForwardError::Full) == 1
+            && l.count(ForwardError::Expired) == 0
+            && !l.has_overflowed(ForwardError::Full)
+    ));
+    assert_eq!(k.release(1, 0), Ok(()));
+    assert_eq!(k.release(1, 0), Err(RouteError::NotAwaitingRelease));
+    assert!(matches!(k.losses(1), Ok(l) if l.count(ForwardError::Full) == 1));
     let mut newest = descriptor(1, 10);
-    newest.overflow = OverflowStrategy::Newest;
-    let mut k = kernel(newest, None);
+    newest.queue.overflow = OverflowStrategy::Newest;
+    let mut k = kernel([newest]);
     assert!(matches!(
         k.ingest(&c, QueueCapacity::Full, None),
         RouteAdmission::Parked { .. }
@@ -652,16 +805,124 @@ fn kernel_parks_and_evicts_oldest() {
         k.ingest(&c, QueueCapacity::Full, None),
         RouteAdmission::Refused {
             ordinal: 2,
-            cause: StreamerError::Full,
+            cause: ForwardError::Full,
             ..
         }
     ));
-    assert!(k.forwarded(1, 0).is_ok() && k.retained(1) == Some(1));
+    assert!(k.forwarded(1, 0).is_ok() && k.retained(1) == Ok(1));
+    assert_eq!(k.release(1, 2), Ok(()));
+    assert_eq!(k.release(1, 2), Err(RouteError::NotAwaitingRelease));
+    // Newest overflow refuses the third frame and records the `Full` refusal.
+    assert!(matches!(
+        k.losses(1),
+        Ok(l) if l.count(ForwardError::Full) == 1
+            && l.count(ForwardError::Expired) == 0
+    ));
+}
+
+// One representative per loss bucket, including the route's own filter.
+// Failed, RetentionFull and GatedFailed share one send-failure counter.
+fn loss_buckets() -> [ForwardError; 14] {
+    [
+        ForwardError::Malformed,
+        ForwardError::Expired,
+        ForwardError::ClockUnreadable,
+        ForwardError::Gated,
+        ForwardError::Unreserved,
+        ForwardError::LoanRejected,
+        ForwardError::MetadataUnsupported,
+        ForwardError::EncodingDenied { filter: 6 },
+        ForwardError::PayloadTooLarge,
+        ForwardError::TokenTooLong,
+        ForwardError::EnvelopeUnrepresentable,
+        ForwardError::RouteUnauthorized,
+        ForwardError::Full,
+        ForwardError::Failed { status: internal() },
+    ]
+}
+
+fn loss_kernel() -> Kernel {
+    let mut d = descriptor(1, 10);
+    d.payload.encoding_filter = Some(EncodingFilter {
+        filter: 6,
+        accepted: [Some(1), None],
+    });
+    d.queue.retention = 1;
+    kernel([d])
+}
+
+fn assert_losses(k: &Kernel, charged: Option<ForwardError>) -> Result<(), RouteError> {
+    let losses = k.losses(1)?;
+    for bucket in loss_buckets() {
+        assert_eq!(
+            losses.count(bucket),
+            u32::from(charged == Some(bucket)),
+            "{bucket:?}"
+        );
+        assert!(!losses.has_overflowed(bucket), "{bucket:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn eviction_charges_only_the_victims_bucket() -> Result<(), RouteError> {
+    let victim = carrier(10, 50, CarrierBody::Absent);
+    // No TTL on the newcomer, so even a missing clock permits admission.
+    let newcomer = carrier(10, 0, CarrierBody::Absent);
+    for (wall, expected) in [
+        (Some(1050), ForwardError::Full),
+        (Some(1051), ForwardError::Expired),
+        (None, ForwardError::ClockUnreadable),
+    ] {
+        let mut k = loss_kernel();
+        assert!(matches!(
+            k.ingest(&victim, QueueCapacity::Full, Some(1000)),
+            RouteAdmission::Parked { ordinal: 0, .. }
+        ));
+        assert_losses(&k, None)?;
+        assert!(matches!(
+            k.ingest(&newcomer, QueueCapacity::Full, wall),
+            RouteAdmission::Evicted {
+                ordinal: 1, victim: 0, victim_cause, ..
+            } if victim_cause == expected
+        ));
+        assert_losses(&k, Some(expected))?;
+        k.release(1, 0)?;
+        k.forwarded(1, 1)?;
+        assert_losses(&k, Some(expected))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn loss_history() -> Result<(), RouteError> {
+    let frame = carrier(10, 0, CarrierBody::Absent);
+    for cause in loss_buckets() {
+        let mut k = loss_kernel();
+        assert!(matches!(
+            k.ingest(&frame, QueueCapacity::Available, None),
+            RouteAdmission::Admitted { ordinal: 0, .. }
+        ));
+        assert_losses(&k, None)?;
+        k.forwarded(1, 0)?;
+        assert_losses(&k, None)?;
+        assert!(matches!(
+            k.ingest(&frame, QueueCapacity::Available, None),
+            RouteAdmission::Admitted { ordinal: 1, .. }
+        ));
+        k.discard(1, 1, cause)?;
+        assert_losses(&k, Some(cause))?;
+        assert_eq!(k.close(1, RouteClosure::Disabled)?, RouteClosure::Disabled);
+        assert_losses(&k, Some(cause))?;
+        k.release(1, 1)?;
+        assert_losses(&k, Some(cause))?;
+    }
+    Ok(())
 }
 
 #[test]
 fn kernel_settles_only_live_occurrences() {
-    let mut k = kernel(descriptor(1, 10), None);
+    let mut k = kernel([descriptor(1, 10)]);
     let c = carrier(10, 0, CarrierBody::Absent);
     for ordinal in 0..2 {
         assert!(matches!(
@@ -673,22 +934,18 @@ fn kernel_settles_only_live_occurrences() {
         k.ingest(&c, QueueCapacity::Available, None),
         RouteAdmission::Admitted { ordinal: 2, .. }
     ));
-    assert!(k.forwarded(1, 0).is_ok() && k.occupied(1) == Some(2) && k.retained(1) == Some(1));
-    assert!(k.forwarded(1, 0) == Err(StreamerError::NothingPending));
-    assert!(k.discard(1, 0, StreamerError::Expired) == Err(StreamerError::NothingPending));
-    assert!(k.forwarded(1, 9) == Err(StreamerError::NothingPending));
-    assert!(
-        k.occupied(1) == Some(2) && k.retained(1) == Some(1) && k.awaiting_release(1) == Some(0)
-    );
-    assert!(k.discard(1, 2, StreamerError::Expired).is_ok());
-    assert!(k.discard(1, 2, StreamerError::Expired) == Err(StreamerError::NothingPending));
-    assert!(k.forwarded(1, 2) == Err(StreamerError::NothingPending));
-    assert!(matches!(k.losses(1), Some(l) if l.count(StreamerError::Expired) == 1));
-    assert!(
-        k.occupied(1) == Some(2) && k.awaiting_release(1) == Some(1) && k.retained(1) == Some(1)
-    );
-    assert!(k.forwarded(1, 1).is_ok() && k.retained(1) == Some(0) && k.occupied(1) == Some(1));
-    assert!(k.release(1).is_ok() && k.occupied(1) == Some(0));
+    assert!(k.forwarded(1, 0).is_ok() && k.occupied(1) == Ok(2) && k.retained(1) == Ok(1));
+    assert!(k.forwarded(1, 0) == Err(RouteError::NotLive));
+    assert!(k.discard(1, 0, ForwardError::Expired) == Err(RouteError::NotLive));
+    assert!(k.forwarded(1, 9) == Err(RouteError::NotLive));
+    assert!(k.occupied(1) == Ok(2) && k.retained(1) == Ok(1) && k.awaiting_release(1) == Ok(0));
+    assert!(k.discard(1, 2, ForwardError::Expired).is_ok());
+    assert!(k.discard(1, 2, ForwardError::Expired) == Err(RouteError::NotLive));
+    assert!(k.forwarded(1, 2) == Err(RouteError::NotLive));
+    assert!(matches!(k.losses(1), Ok(l) if l.count(ForwardError::Expired) == 1));
+    assert!(k.occupied(1) == Ok(2) && k.awaiting_release(1) == Ok(1) && k.retained(1) == Ok(1));
+    assert!(k.forwarded(1, 1).is_ok() && k.retained(1) == Ok(0) && k.occupied(1) == Ok(1));
+    assert!(k.release(1, 2).is_ok() && k.occupied(1) == Ok(0));
     assert!(matches!(
         k.ingest(&c, QueueCapacity::Full, None),
         RouteAdmission::Parked { ordinal: 3, .. }
@@ -705,18 +962,16 @@ fn kernel_settles_only_live_occurrences() {
             ..
         }
     ));
-    assert!(k.forwarded(1, 3) == Err(StreamerError::NothingPending));
+    assert!(k.forwarded(1, 3) == Err(RouteError::NotLive));
     assert!(k.forwarded(1, 4).is_ok() && k.forwarded(1, 5).is_ok());
-    assert!(
-        k.occupied(1) == Some(1) && k.awaiting_release(1) == Some(1) && k.retained(1) == Some(0)
-    );
+    assert!(k.occupied(1) == Ok(1) && k.awaiting_release(1) == Ok(1) && k.retained(1) == Ok(0));
 }
 
 #[test]
 fn kernel_capacity_bounds_takes() {
     let mut d = descriptor(1, 10);
-    d.capacity = 2;
-    let mut k = kernel(d, None);
+    d.queue.capacity = 2;
+    let mut k = kernel([d]);
     let c = carrier(10, 0, CarrierBody::Absent);
     assert!(matches!(
         k.ingest(&c, QueueCapacity::Available, None),
@@ -731,12 +986,13 @@ fn kernel_capacity_bounds_takes() {
 
 #[test]
 fn watchdog_reserves_each_share() {
-    let mut w = WorkerWatchdog::new(1, 2);
-    assert!(!w.is_exhausted() && w.charge(WorkerLane::Primary));
-    assert!(!w.charge(WorkerLane::Primary) && w.charge(WorkerLane::Secondary));
-    assert!(w.charge(WorkerLane::Secondary) && w.is_exhausted());
-    assert!(!w.charge(WorkerLane::Secondary) && w.spent(WorkerLane::Secondary) == 2);
+    let mut w = WorkerWatchdog::new([1, 2]);
+    assert!(!w.is_exhausted() && w.charge(0).is_ok());
+    assert!(w.charge(0) == Err(WatchdogError::BudgetSpent) && w.charge(1).is_ok());
+    assert!(w.charge(1).is_ok() && w.is_exhausted());
+    assert!(w.charge(1) == Err(WatchdogError::BudgetSpent) && w.spent(1) == Some(2));
+    assert!(w.charge(2) == Err(WatchdogError::UnknownShare) && w.spent(2).is_none());
     w.rearm();
-    assert!(w.spent(WorkerLane::Primary) == 0 && !w.is_exhausted());
-    assert!(WorkerWatchdog::new(0, 0).is_exhausted());
+    assert!(w.spent(0) == Some(0) && !w.is_exhausted());
+    assert!(WorkerWatchdog::new([0, 0]).is_exhausted());
 }

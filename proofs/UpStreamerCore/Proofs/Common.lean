@@ -11,7 +11,8 @@ for route `r`, and `RouteMatches key ρ r` that the validated route `ρ` describ
 route `r`. Reserved addresses are compared through a key `key : Uri → U64`. A `Uri` carries an
 unbounded host string, so no key is injective; each theorem that compares two addresses assumes
 only that the key separates the pair it compares (`key u = key v → u = v`), which a concrete
-binding satisfies.
+binding satisfies. Every deployment capacity (`M` monitors, `E` encodings, and later `S` slots, `R`
+reservations and `N` routes) is universally quantified.
 Every refinement theorem quantifies over all frames, routes and keys satisfying these
 relations; no theorem excludes a bad clock, a closed gate or a saturated counter.
 -/
@@ -27,6 +28,8 @@ open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
 
 namespace UpStreamerCoreProofs
+
+deriving instance DecidableEq for up_core.status.UCode
 
 /-! ## Enumeration abstractions -/
 
@@ -99,51 +102,75 @@ def absCapacity : queue.QueueCapacity → Capacity
   | .Full => .full
   | .Available => .available
 
-/-- Status wire number to canonical code, if recognized. -/
-def absStatus (s : Std.U8) : Option UCode := UCode.ofNat? s.val
+/-- The spec code of an `up-core` canonical code. -/
+def absCode : up_core.status.UCode → UCode
+  | .Ok => .ok | .Cancelled => .cancelled | .Unknown => .unknown
+  | .InvalidArgument => .invalidArgument | .DeadlineExceeded => .deadlineExceeded
+  | .NotFound => .notFound | .AlreadyExists => .alreadyExists
+  | .PermissionDenied => .permissionDenied | .ResourceExhausted => .resourceExhausted
+  | .FailedPrecondition => .failedPrecondition | .Aborted => .aborted
+  | .OutOfRange => .outOfRange | .Unimplemented => .unimplemented | .Internal => .internal
+  | .Unavailable => .unavailable | .DataLoss => .dataLoss | .Unauthenticated => .unauthenticated
 
-/-- Rust cause to spec cause. Configuration errors and unrecognized statuses have none. -/
-def absCause : forwarding.StreamerError → Option Cause
-  | .Malformed => some .malformed
-  | .Expired => some .expired
-  | .ClockUnreadable => some .clock
-  | .Gated => some .gated
-  | .Unreserved => some .unreserved
-  | .LoanRejected => some .native
-  | .MetadataUnsupported => some .metadata
-  | .EncodingDenied filter => some (.encoding filter.val)
-  | .PayloadTooLarge => some .payload
-  | .TokenTooLong => some .token
-  | .EnvelopeUnrepresentable => some .envelope
-  | .RouteUnauthorized => some .routeUnauthorized
-  | .Full => some .full
-  | .Failed s => (absStatus s).map .failed
-  | .RetentionFull s => (absStatus s).map .retentionFull
-  | .GatedFailed s => (absStatus s).map .gatedFailed
-  | .InvalidRoute => none
-  | .DuplicateRoute => none
-  | .NothingPending => none
+/-- The spec code of an `up-core` refusal. -/
+def absStatus (s : up_core.status.RefusalCode) : UCode := absCode s.refused_code
 
-/-- An optional Rust cause refines an optional spec cause: both absent, or both present with
-the Rust cause mapping exactly onto the spec cause. -/
-def CauseRefines (o : Option forwarding.StreamerError) (s : Option Cause) : Prop :=
-  o.map absCause = s.map some
+/-- Rust cause to spec cause. Every `ForwardError` is one. -/
+def absCause : forwarding.ForwardError → Cause
+  | .Malformed => .malformed
+  | .Expired => .expired
+  | .ClockUnreadable => .clock
+  | .Gated => .gated
+  | .Unreserved => .unreserved
+  | .LoanRejected => .native
+  | .MetadataUnsupported => .metadata
+  | .EncodingDenied filter => .encoding filter.val
+  | .PayloadTooLarge => .payload
+  | .TokenTooLong => .token
+  | .EnvelopeUnrepresentable => .envelope
+  | .RouteUnauthorized => .routeUnauthorized
+  | .Full => .full
+  | .Failed s => .failed (absStatus s)
+  | .RetentionFull s => .retentionFull (absStatus s)
+  | .GatedFailed s => .gatedFailed (absStatus s)
+
+/-- The cause a check reports: `Ok` is the spec's `none`, `Err` its `some`. -/
+def refusalOf {α : Type} : core.result.Result α forwarding.ForwardError → Option Cause
+  | .Ok _ => none
+  | .Err e => some (absCause e)
 
 /-- Rust disposition to spec decision. -/
-def absDisposition : forwarding.ForwardDisposition → Option Decision
-  | .Retain => some .retain
-  | .Discard cause => (absCause cause).map .refuse
+def absDisposition : forwarding.ForwardDisposition → Decision
+  | .Retain => .retain
+  | .Discard cause => .refuse (absCause cause)
 
 /-- Rust 16-bit value as a spec `UInt16`. -/
 def toU16 (x : Std.U16) : UInt16 := UInt16.ofNat x.val
 
-/-- Status codes held by a retry set, in order. Unrecognized numbers are dropped. -/
-def codesOf (rc : config.RetryCodes) : List UCode :=
-  rc.codes.val.filterMap fun s => UCode.ofNat? s.val
+/-- The bit `code_bit` returns for a code. -/
+def bitOf : up_core.status.UCode → Std.U32
+  | .Ok => 1#u32 | .Cancelled => 2#u32 | .Unknown => 4#u32 | .InvalidArgument => 8#u32
+  | .DeadlineExceeded => 16#u32 | .NotFound => 32#u32 | .AlreadyExists => 64#u32
+  | .PermissionDenied => 128#u32 | .ResourceExhausted => 256#u32 | .FailedPrecondition => 512#u32
+  | .Aborted => 1024#u32 | .OutOfRange => 2048#u32 | .Unimplemented => 4096#u32
+  | .Internal => 8192#u32 | .Unavailable => 16384#u32 | .DataLoss => 32768#u32
+  | .Unauthenticated => 65536#u32
 
-/-- Declared monitors, in setup order. -/
-def monitorsOf (d : config.RouteDescriptor) : List Nat :=
-  (d.monitors.val.take d.monitor_count.val).map (·.val)
+/-- Membership of a code in a retry set. -/
+def holdsCode (rc : config.RetryCodes) (c : up_core.status.UCode) : Bool :=
+  (rc.members &&& bitOf c) != 0#u32
+
+/-- A retry set and a spec code list have the same members. -/
+def CodesMatch (rc : config.RetryCodes) (l : List UCode) : Prop :=
+  ∀ c, holdsCode rc c = l.any (fun x => decide (x = absCode c))
+
+/-- Encodings a filter admits, in position order. -/
+def acceptedOf {E : Std.Usize} (f : config.EncodingFilter E) : List Std.U16 :=
+  f.accepted.val.filterMap id
+
+/-- The big-endian word in the first eight bytes of an `up-core` UUID, as `UUID::msb` reads it. -/
+def msbWord (u : up_core.uuid.UUID) : Std.U64 :=
+  core.num.U64.from_be_bytes (Array.make 8#usize (u.bytes.val.take 8))
 
 /-! ## Carrier and route relations -/
 
@@ -168,7 +195,7 @@ inductive ConversionMatches (r : Route) (f : Frame) :
 structure CarrierMatches (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) : Prop where
   source : c.header.source = key f.source
-  high : c.header.id_high.val = f.id.high.toNat
+  high : (msbWord c.header.id).val = f.id.high.toNat
   ttl : c.header.ttl_ms.val = f.ttl.toNat
   envelope : isValid c.header.envelope = envelope f
   fields : c.header.fields.val = width f
@@ -184,26 +211,28 @@ structure CarrierMatches (key : Uri → Std.U64) (r : Route) (f : Frame)
   layout : c.evidence.layout.val = f.layout
 
 /-- The validated route `ρ` describes the spec route `r`. -/
-structure RouteMatches (key : Uri → Std.U64) (ρ : routing.ForwardRoute) (r : Route) : Prop where
+structure RouteMatches {M E : Std.Usize} (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E)
+    (r : Route) : Prop where
   id : ρ.descriptor.id.val = r.id
   source : ρ.descriptor.source = key r.source
-  ingress : absLeg ρ.descriptor.ingress = r.ingress
-  egress : absLeg ρ.descriptor.egress = r.egress
-  access : absAccess ρ.descriptor.loan_access = r.nativePath
-  outputLayout : ρ.descriptor.output_layout.val = r.outputLayout
-  names : r.names = (ρ.descriptor.representation.map (·.val)).toList
+  ingress : absLeg ρ.descriptor.path.ingress = r.ingress
+  egress : absLeg ρ.descriptor.path.egress = r.egress
+  access : absAccess ρ.descriptor.path.loan_access = r.nativePath
+  outputLayout : ρ.descriptor.path.output_layout.val = r.outputLayout
+  names : r.names = (ρ.descriptor.payload.representation.map (·.val)).toList
   encoding : r.encoding =
-    ρ.descriptor.encoding_filter.map fun e => (e.filter.val, e.accepted.val.map toU16)
-  maxPayload : ρ.descriptor.max_payload.val = r.maxPayload
-  maxToken : ρ.descriptor.max_token.val = r.maxToken
-  envelopeSlots : ρ.descriptor.envelope_fields.val = r.envelopeSlots
-  slots : ρ.descriptor.retention.val = r.slots
-  retries : ρ.descriptor.retries.val = r.retries
-  transient : r.transient = codesOf ρ.descriptor.transient
-  eligible : r.eligible = codesOf ρ.descriptor.eligible
-  overflow : absOverflow ρ.descriptor.overflow = r.overflow
-  capacity : ρ.descriptor.capacity.val = r.capacity
-  monitors : r.monitors = monitorsOf ρ.descriptor
+    ρ.descriptor.payload.encoding_filter.map fun e => (e.filter.val, (acceptedOf e).map toU16)
+  maxPayload : ρ.descriptor.limits.max_payload.val = r.maxPayload
+  maxToken : ρ.descriptor.limits.max_token.val = r.maxToken
+  envelopeSlots : ρ.descriptor.limits.envelope_fields.val = r.envelopeSlots
+  slots : ρ.descriptor.queue.retention.val = r.slots
+  retries : ρ.descriptor.retry.retries.val = r.retries
+  transient : CodesMatch ρ.descriptor.retry.transient r.transient
+  eligible : CodesMatch ρ.descriptor.retry.eligible r.eligible
+  overflow : absOverflow ρ.descriptor.queue.overflow = r.overflow
+  capacity : ρ.descriptor.queue.capacity.val = r.capacity
+  /-- Setup index by setup index. The spec declares monitors without gaps. -/
+  monitors : ∀ m : Nat, r.monitors[m]? = (ρ.descriptor.monitors.val[m]?.join).map (fun x : Std.U32 => x.val)
 
 /-- Placement relation to the spec transfer plan. -/
 structure PlacementMatches (p : carrier.CarrierPlacement) (x : Transfer) : Prop where
@@ -220,34 +249,6 @@ structure PlacementMatches (p : carrier.CarrierPlacement) (x : Transfer) : Prop 
 
 @[simp] theorem uscalar_val_inj {ty : UScalarTy} (a b : UScalar ty) : a.val = b.val ↔ a = b :=
   ⟨UScalar.eq_of_val_eq, fun h => h ▸ rfl⟩
-
-theorem array4_index {α : Type} (a : Array α 4#usize) :
-    ∃ x0 x1 x2 x3 : α,
-      a.val = [x0, x1, x2, x3] ∧
-      Array.index_usize a 0#usize = ok x0 ∧
-      Array.index_usize a 1#usize = ok x1 ∧
-      Array.index_usize a 2#usize = ok x2 ∧
-      Array.index_usize a 3#usize = ok x3 := by
-  have hlen : a.val.length = 4 := by simp
-  rcases h : a.val with _ | ⟨x0, _ | ⟨x1, _ | ⟨x2, _ | ⟨x3, _ | _⟩⟩⟩⟩
-  · simp [h] at hlen
-  · simp [h] at hlen
-  · simp [h] at hlen
-  · simp [h] at hlen
-  · refine ⟨x0, x1, x2, x3, rfl, ?_, ?_, ?_, ?_⟩ <;> simp [Array.index_usize, h]
-  · simp [h] at hlen
-
-theorem array2_index {α : Type} (a : Array α 2#usize) :
-    ∃ x0 x1 : α,
-      a.val = [x0, x1] ∧
-      Array.index_usize a 0#usize = ok x0 ∧
-      Array.index_usize a 1#usize = ok x1 := by
-  have hlen : a.val.length = 2 := by simp
-  rcases h : a.val with _ | ⟨x0, _ | ⟨x1, _ | _⟩⟩
-  · simp [h] at hlen
-  · simp [h] at hlen
-  · refine ⟨x0, x1, rfl, ?_, ?_⟩ <;> simp [Array.index_usize, h]
-  · simp [h] at hlen
 
 theorem u64_saturating_add_exact (x y : Std.U64) (h : x.val + y.val < 2 ^ 64) :
     (core.num.U64.saturating_add x y).val = x.val + y.val := by
@@ -267,13 +268,6 @@ theorem u8_saturating_add_exact (x y : Std.U8) (h : x.val + y.val < 2 ^ 8) :
   simp only [UScalar.val, BitVec.toNat_ofNat, UScalar.max_def, UScalarTy.numBits] at *
   rw [Nat.min_eq_right (by omega), Nat.mod_eq_of_lt h]
 
-theorem u32_saturating_sub_exact (x y : Std.U32) (h : y.val ≤ x.val) :
-    (core.num.U32.saturating_sub x y).val = x.val - y.val := by
-  simp only [core.num.U32.saturating_sub, UScalar.saturating_sub]
-  have hx := x.bv.isLt
-  simp only [UScalar.val, BitVec.toNat_ofNat, UScalarTy.numBits] at *
-  rw [Nat.zero_max, Nat.mod_eq_of_lt (by omega)]
-
 theorem toU16_inj (a b : Std.U16) : toU16 a = toU16 b ↔ a = b := by
   constructor
   · intro h
@@ -287,12 +281,41 @@ theorem toU16_inj (a b : Std.U16) : toU16 a = toU16 b ↔ a = b := by
     exact h2
   · intro h; rw [h]
 
-/-- Canonical decoding of a status wire number is exactly the inverse of `UCode.toNat`. -/
-theorem ofNat?_eq_some (n : Nat) (c : UCode) : UCode.ofNat? n = some c ↔ n = c.toNat := by
-  constructor
-  · intro h
-    unfold UCode.ofNat? at h
-    split at h <;> cases h <;> rfl
-  · intro h; subst h; cases c <;> rfl
+theorem absCode_inj {a b : up_core.status.UCode} (h : absCode a = absCode b) : a = b := by
+  cases a <;> cases b <;> first | rfl | cases h
+
+/-- A specification of a total computation names its value. -/
+theorem spec_value {α : Type} {m : Result α} {p : α → Prop} (h : WP.spec m p) :
+    ∃ v, m = ok v ∧ p v := by
+  revert h
+  refine Result.cases (motive := fun m => WP.spec m p → ∃ v, m = ok v ∧ p v) m ?_ ?_ ?_
+  · intro v h; exact ⟨v, rfl, by simpa using h⟩
+  · intro i k h; simp at h
+  · intro h; simp at h
+
+theorem list16 {α : Type} (l : List α) (h : l.length = 16) :
+    ∃ x0 x1 x2 x3 x4 x5 x6 x7 y0 y1 y2 y3 y4 y5 y6 y7,
+      l = [x0, x1, x2, x3, x4, x5, x6, x7, y0, y1, y2, y3, y4, y5, y6, y7] := by
+  rcases l with _ | ⟨x0, _ | ⟨x1, _ | ⟨x2, _ | ⟨x3, _ | ⟨x4, _ | ⟨x5, _ | ⟨x6, _ | ⟨x7, _ | ⟨y0,
+    _ | ⟨y1, _ | ⟨y2, _ | ⟨y3, _ | ⟨y4, _ | ⟨y5, _ | ⟨y6, _ | ⟨y7, _ | ⟨z, l⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩ <;>
+    simp at h
+  exact ⟨x0, x1, x2, x3, x4, x5, x6, x7, y0, y1, y2, y3, y4, y5, y6, y7, rfl⟩
+
+/-- `UUID::msb` reads the big-endian word in the first eight bytes. -/
+theorem uuid_msb_eq (u : up_core.uuid.UUID) : up_core.uuid.UUID.impl.msb u = ok (msbWord u) := by
+  obtain ⟨x0, x1, x2, x3, x4, x5, x6, x7, y0, y1, y2, y3, y4, y5, y6, y7, h⟩ :=
+    list16 u.bytes.val (by simp)
+  simp [up_core.uuid.UUID.impl.msb, Array.index_usize, h, msbWord]
+
+/-- `UUID::timestamp_ms` is the high 48 bits of that word. -/
+theorem uuid_timestamp_ms_eq (u : up_core.uuid.UUID) :
+    ∃ v, up_core.uuid.UUID.impl.timestamp_ms u = ok v ∧ v.val = (msbWord u).val / 65536 := by
+  unfold up_core.uuid.UUID.impl.timestamp_ms
+  rw [uuid_msb_eq]
+  have h := UScalar.ShiftRight_IScalar_spec (msbWord u) 16#i32 (by simp) (by simp)
+  obtain ⟨v, hv, hval, _⟩ := spec_value h
+  refine ⟨v, by simpa using hv, ?_⟩
+  rw [hval, Nat.shiftRight_eq_div_pow]
+  rfl
 
 end UpStreamerCoreProofs

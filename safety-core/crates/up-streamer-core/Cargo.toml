@@ -8,20 +8,70 @@ license = "Apache-2.0"
 description = "Opaque allocation-free uProtocol Streamer routing and forwarding kernel"
 publish = false
 
-[lints]
-rust.unsafe_code = "forbid"
-rust.missing_docs = "deny"
-clippy.arithmetic_side_effects = "deny"
-clippy.indexing_slicing = "deny"
-clippy.unwrap_used = "deny"
-clippy.expect_used = "deny"
-clippy.panic = "deny"
-clippy.question_mark = "allow"
-clippy.manual_map = "allow"
-# `cfg(charon)` is set only for Charon (see `[package.metadata.charon.rustc]`).
-rust.unexpected_cfgs = { level = "deny", check-cfg = ["cfg(charon)"] }
+# One-way edge into the wire-format-agnostic safety core of `up-rust`, pinned to
+# a reviewed, pushed commit. `up-core` never depends on the Streamer.
+[dependencies]
+up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "03f07bf4cdacd5a975f905cde359d2ad9587d893", default-features = false }
 
-# Charon reads this table: `--cfg charon` removes the `Debug` derives (and so
-# `core::fmt`) from the extracted proof model. Ordinary builds keep `Debug`.
+# Keep every lint in this file. `stage_offline_deps.py` vendors the crate
+# directory on its own and rejects manifests that inherit from a parent.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+elided_lifetimes_in_paths = "deny"
+# `cfg(charon)` is set only for Charon (see `[package.metadata.charon.rustc]`).
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(charon)"] }
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+invalid_rust_codeblocks = "deny"
+
+[lints.clippy]
+# Panic freedom and `no_std` hygiene.
+arithmetic_side_effects = "deny"
+indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+std_instead_of_core = "deny"
+alloc_instead_of_core = "deny"
+# Public API shape. `clippy.toml` makes these apply to exported items.
+must_use_candidate = "deny"
+missing_errors_doc = "deny"
+return_self_not_must_use = "deny"
+should_implement_trait = "deny"
+wrong_self_convention = "deny"
+new_ret_no_self = "deny"
+self_named_constructors = "deny"
+unnecessary_wraps = "deny"
+fn_params_excessive_bools = "deny"
+struct_excessive_bools = "deny"
+too_many_arguments = "deny"
+large_types_passed_by_value = "deny"
+result_large_err = "deny"
+large_enum_variant = "deny"
+# Keep branches explicit in the subset of core modelled by Aeneas.
+question_mark = "allow"
+manual_map = "allow"
+manual_range_contains = "allow"
+manual_unwrap_or = "allow"
+manual_unwrap_or_default = "allow"
+match_like_matches_macro = "allow"
+
+# Charon reads these tables. `include` translates the `up-core` items this crate
+# uses (`UCode`, `RefusalCode`, `UUID`) together with their bodies, so the proofs
+# reason about the pinned up-core code itself.
+[package.metadata.charon]
+include = ["up_core"]
+
+# `--cfg charon` removes the caller-only trait impls (`Debug`, `Display`, `Error`,
+# derived equality) and so `core::fmt` from the extracted proof model. Ordinary
+# builds keep them. The key is `flags`: `rustflags` and `args` are silently ignored.
 [package.metadata.charon.rustc]
 flags = ["--cfg", "charon"]

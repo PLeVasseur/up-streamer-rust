@@ -4,6 +4,7 @@ import UPProtocol.Spec.Execution.Streamer
 /-!
 # G10 oracle: the pinned Streamer specification on the harness corpus
 
+SPEC_PIN 695061f85c74c347e10ea158906f6d5efc818c8a.
 Imports only the pinned `UPProtocol.Spec.Execution.Streamer` module (and its pinned closure).
 No extracted model, proof module or Aeneas library is linked. Each stdin line is one harness
 vector `<case-id>\t<op>\t<arg>...`; each stdout line is the specification's observation
@@ -82,8 +83,8 @@ def causeFields (c : Option Cause) : String :=
   let (code, detail) := enc c
   s!"cause={code}\tdetail={detail}"
 
-/-- `admit`: route admission of one frame (refusal precedence, then the transfer plan). -/
-def admit (a : Array Nat) : String :=
+/-- `admission`: route admission of one frame (refusal precedence, then the transfer plan). -/
+def admission (a : Array Nat) : String :=
   let kind := a[2]!
   let opts := canonOpts kind a[3]! a[4]!
   let bit := fun (i : Nat) => on (opts / 2 ^ i % 2)
@@ -155,11 +156,13 @@ def retry (a : Array Nat) : String :=
   let br := match post with | none => "retain" | some _ => label post
   s!"post={pc}\tpost_detail={pd}\tdecision={ic}\tdecision_detail={id}\tvictim={vc}\tvictim_detail={vd}\tbranch={br}"
 
-/-- `queue`: a script of park / remove / mark-invoked steps on one route's reservations. -/
+/-- Queue ops 0 and 3 offer a 50 ms or zero TTL for the same UUID. Only a fresh ordinal
+uses the offer. A retry enqueues the pending ticket and observes its frame at wall 1051. -/
 def queue (a : Array Nat) : String := Id.run do
   let r : Route := { id := 7, source := uriAt 1 32769, slots := a[0]! }
-  let f : Frame := { id := mkId 0 true, kind := .publish, source := uriAt 1 32769 }
-  let t : Ticket := ⟨f, 1, .preparing, transfer r f⟩
+  let timed : Frame := { id := mkId 1000 true, kind := .publish, source := uriAt 1 32769, ttl := 50 }
+  let unlimited : Frame := { timed with ttl := 0 }
+  let mut conflict := false
   let mut s : State := {}
   let mut steps : List String := []
   let mut full := false
@@ -168,7 +171,10 @@ def queue (a : Array Nat) : String := Id.run do
     let op := a[2 + 2 * k]!
     let i := a[3 + 2 * k]!
     let mut res := 0
-    if op == 0 then
+    let f := if op == 0 then timed else unlimited
+    let t : Ticket := ⟨f, 1, .preparing, transfer r f⟩
+    if op == 0 || op == 3 then
+      conflict := conflict || (s.pending i).any (fun old => decide (old.frame ≠ f))
       if hasRoom r s i then s := enqueue s i ((s.pending i).getD t) else res := 1
     else if op == 1 then
       if s.owners.contains i then
@@ -180,16 +186,27 @@ def queue (a : Array Nat) : String := Id.run do
     if res == 1 then full := true
     if res == 2 then missing := true
     let mask := (s.owners.map (2 ^ ·)).sum
-    steps := steps ++ [s!"{res}:{s.owners.length}:{mask}:{(s.parked.head?.map (· + 1)).getD 0}"]
-  let br := if full then "full" else if missing then "missing" else "ok"
+    let oldest := (s.parked.head?.map (· + 1)).getD 0
+    let (frame, cause) := match s.pending i with
+      | none => (0, 0)
+      | some stored =>
+        let tag := if stored.frame = timed then 1 else if stored.frame = unlimited then 2 else 3
+        (tag, (enc (some (victimCause s i (some 1051)))).1)
+    steps := steps ++ [s!"{res}:{s.owners.length}:{mask}:{oldest}:{frame}:{cause}"]
+  let br := if full then "full" else if missing then "missing" else if conflict then "retry_conflict" else "ok"
   return s!"steps={",".intercalate steps}\tbranch={br}"
 
-/-- `activate`: checked activation of one or two routes. -/
+/-- `activate`: checked activation of up to four routes, given as `(identity, source)` pairs. -/
 def activate (a : Array Nat) : String :=
-  let r1 : Route := { id := a[1]!, source := uriAt (a[2]! + 1) 32769 }
-  let r2 : Route := { id := a[3]!, source := uriAt (a[4]! + 1) 32769 }
-  let ok := (activateChecked (if on a[0]! then [r1, r2] else [r1])).isSome
-  s!"accepted={nb ok}\tbranch={if ok then "accepted" else "duplicate"}"
+  let rs : List Route := (List.range a[0]!).map fun i =>
+    { id := a[1 + 2 * i]!, source := uriAt (a[2 + 2 * i]! + 1) 32769 }
+  let ok := (activateChecked rs).isSome
+  -- the first prefix that is refused, and which uniqueness rule refuses it
+  let br := match ((List.range (rs.length + 1)).map rs.take).find? (fun pre => !(activateChecked pre).isSome) with
+    | none => "accepted"
+    | some pre => if (UPProtocol.Execution.Streamer.activate pre).isSome then "duplicate_source"
+      else "duplicate_id"
+  s!"accepted={nb ok}\tbranch={br}"
 
 /-- `watch`: a worker pass charging units to the two routes. -/
 def watch (a : Array Nat) : String := Id.run do
@@ -206,6 +223,16 @@ def watch (a : Array Nat) : String := Id.run do
     steps := steps ++ [s!"{nb (after != before)}:{p.spentLeft}:{p.spentRight}:{nb (after ≥ l + k)}"]
   let br := if p.spentLeft + p.spentRight ≥ l + k then "exhausted" else "open"
   return s!"steps={",".intercalate steps}\tbranch={br}"
+
+/-- The only possible spec list contains precisely the present conditions
+in order. It must preserve every setup index, including missing entries. -/
+def monitorSetup (a : Array Nat) : String :=
+  let raw : List (Option Nat) := [if a[0]! % 2 == 1 then some 41 else none,
+    if a[0]! / 2 == 1 then some 42 else none]
+  let r : Route := { id := 7, source := uriAt 1 32769, monitors := raw.filterMap id }
+  let valid := (List.range raw.length).all fun i => r.monitors[i]? == raw[i]?.join
+  let added := valid && (activateChecked [r]).isSome
+  s!"direct={nb valid}\tadded={nb added}\tpresent={nb added}\tbranch={if added then "prefix" else "sparse"}"
 
 /-- `declares`: whether a closure is declared by the route's setup. -/
 def declares (a : Array Nat) : String :=
@@ -244,7 +271,8 @@ def lossCause : Option Final → Option Cause
 
 /-- `kernel`: one route driven through `receiveCore` (sample `full`, `available` or `leave`),
 `settle` with `forwarded`, `drop`, `step .release` and `step .close`, observed after every step
-like the Rust runner. A settlement or discard applies only to an open obligation (otherwise
+like the Rust runner. The retained count is direct, order is visible through later victims.
+A settlement or discard applies only to an open obligation (otherwise
 `N`), and a discard only with a cause in the route's domain (otherwise `I`). -/
 def kernel (a : Array Nat) : String := Id.run do
   let r : Route :=
@@ -298,9 +326,9 @@ def kernel (a : Array Nat) : String := Id.run do
         | some _ => s := drop r s x c {}; res := "O"
         | none => res := "N"; seen := seen.set 1 true
     else if act == 9 then
-      match s.occupied.find? (fun i => (lossCause (s.journal i)).isSome) with
-      | some i => s := step r s (some 0) {} (.release i); res := "O"
-      | none => res := "N"
+      if s.occupied.contains x && (lossCause (s.journal x)).isSome then
+        s := step r s (some 0) {} (.release x); res := "O"
+      else res := "N"
     else
       s := step r s (some 0) {} (.close .disabled); res := "C"
     let debt := (s.occupied.filter fun i => (lossCause (s.journal i)).isSome).length
@@ -311,15 +339,78 @@ def kernel (a : Array Nat) : String := Id.run do
   let br := ((labels.zip seen).find? (·.2)).map (·.1) |>.getD "idle"
   return s!"steps={",".intercalate steps}\tbranch={br}"
 
+/-- `fleet`: three routes (identities 1, 2 and 3) behind one Streamer, driven through
+`Streamer.ingest`, `settle`, `drop`, `step .release` and `step .close`. Route 3 of a step names an
+unreserved source or an unknown identity. Observed after every step: the result, the unreserved
+count, and per route the forward slots, the storage awaiting release and the retained count. Later evictions reveal order. -/
+def fleet (a : Array Nat) : String := Id.run do
+  let route := fun (i : Nat) =>
+    ({ id := i + 1, source := uriAt (i + 1) 32769, ingress := .slot, egress := .slot, slots := 1 + i % 2
+       capacity := 4, overflow := .oldest, semantics := sem true false false false } : Route)
+  let mut st : Streamer := (activateChecked [route 0, route 1, route 2]).getD { routes := [] }
+  let mut steps : List String := []
+  let mut seen : List Bool := [false, false, false, false, false]
+  for i in [0:a[0]!] do
+    let act := a[1 + 3 * i]!
+    let q := a[2 + 3 * i]!
+    let o := a[3 + 3 * i]!
+    let mut res := "X"
+    if act ≤ 1 then
+      let f := { kframe 4 with source := uriAt (q + 1) 32769 }
+      let before := st
+      st := ingest st f (if act == 0 then .available else .full) (some 1000) .worker {}
+      if st.unreservedOrdinal != before.unreservedOrdinal then res := "U"; seen := seen.set 3 true
+      else
+        match before.routes[q]?, st.routes[q]? with
+        | some (_, s), some (_, u) =>
+          let id := s.next
+          if u.next == s.next then res := "D"
+          else match lossCause (u.journal id) with
+            | some c => res := s!"R{id}.{(enc (some c)).1}"
+            | none => match s.owners.find? (fun v => (lossCause (u.journal v)).isSome) with
+              | some v => res := s!"E{id}.{v}"; seen := seen.set 4 true
+              | none => res := s!"T{id}"
+        | _, _ => pure ()
+    else match st.routes[q]? with
+      | none => res := "?"; seen := seen.set 2 true
+      | some (r, s) =>
+        let mut u := s
+        if act == 2 then
+          match s.pending o with
+          | some t => u := settle s o (.forwarded t.carrier); res := "O"
+          | none => res := "N"
+        else if act == 3 then
+          match s.pending o with
+          | some _ => u := drop r s o .expired {}; res := "O"
+          | none => res := "N"
+        else if act == 4 then
+          if s.occupied.contains o && (lossCause (s.journal o)).isSome then
+            u := step r s (some 0) {} (.release o); res := "O"; seen := seen.set 0 true
+          else
+            res := "N"
+            if o < s.next then seen := seen.set 1 true
+        else
+          u := step r s (some 0) {} (.close .disabled); res := "C"
+        st := { st with routes := st.routes.set q (r, u) }
+    let lanes := st.routes.map fun (_, s) =>
+      let debt := (s.occupied.filter fun i => (lossCause (s.journal i)).isSome).length
+      s!"{s.occupied.length}/{debt}/{s.owners.length}"
+    steps := steps ++ [s!"{res}:{st.unreserved.toNat}:{"/".intercalate lanes}"]
+  let labels := ["released", "stale_release", "unknown", "unreserved", "evicted"]
+  let br := ((labels.zip seen).find? (·.2)).map (·.1) |>.getD "quiet"
+  return s!"steps={",".intercalate steps}\tbranch={br}"
+
 def row (op : String) (a : Array Nat) : String :=
   match op with
-  | "admit" => admit a
+  | "admission" => admission a
   | "retry" => retry a
   | "queue" => queue a
   | "activate" => activate a
   | "watch" => watch a
   | "declares" => declares a
+  | "monitor_setup" => monitorSetup a
   | "kernel" => kernel a
+  | "fleet" => fleet a
   | _ => "unknown=1\tbranch=unknown"
 
 end StreamerOracle

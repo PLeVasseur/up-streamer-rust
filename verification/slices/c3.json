@@ -1,9 +1,18 @@
 {
   "schema": "up-verify-harness-slice-v2",
-  "slice_id": "up-streamer-core-c2-opaque-routing-core",
+  "slice_id": "up-streamer-core-c3-ergonomics-const-generic",
   "repo_role": "up-streamer-rust",
   "profile": "pure-core",
-  "trusted_safety_deps": [],
+  "trusted_safety_deps": [
+    {
+      "package": "up-core",
+      "repo_role": "up-rust",
+      "git_url": "https://github.com/PLeVasseur/up-rust",
+      "rev": "03f07bf4cdacd5a975f905cde359d2ad9587d893",
+      "subdir": "safety-core/crates/up-core",
+      "crate_tree_sha256": "b6b0e31b4240266ed0dc8712dcafd245e9c998898886bf30423e54776f2cfa76"
+    }
+  ],
   "proofs": {
     "crate_dir": "safety-core/crates/up-streamer-core",
     "proofs_dir": "proofs",
