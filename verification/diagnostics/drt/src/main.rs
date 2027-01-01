@@ -6,6 +6,15 @@ use std::process::ExitCode;
 
 use up_streamer_diag_drt::{DEFAULT_SEED, default_oracle_path, run_full_drt};
 
+fn parse_seed(val: &str) -> Result<u64, String> {
+    if let Some(hex) = val.strip_prefix("0x").or_else(|| val.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex --seed value '{val}': {e}"))
+    } else {
+        val.parse::<u64>()
+            .map_err(|e| format!("invalid --seed value '{val}': {e}"))
+    }
+}
+
 fn parse_args() -> Result<(PathBuf, u64), String> {
     let mut oracle = default_oracle_path();
     let mut seed = DEFAULT_SEED;
@@ -22,13 +31,11 @@ fn parse_args() -> Result<(PathBuf, u64), String> {
                 let val = args
                     .next()
                     .ok_or_else(|| "--seed requires a u64 argument".to_owned())?;
-                seed = val
-                    .parse::<u64>()
-                    .map_err(|e| format!("invalid --seed value '{val}': {e}"))?;
+                seed = parse_seed(&val)?;
             }
             other => {
                 return Err(format!(
-                    "unknown argument '{other}' (supported: --oracle <PATH>, --seed <U64>)"
+                    "unknown argument '{other}' (supported: --oracle <PATH>, --seed <U64|0xHEX>)"
                 ));
             }
         }
@@ -57,5 +64,42 @@ fn main() -> ExitCode {
             eprintln!("{msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_SEED, parse_seed};
+
+    #[test]
+    fn parse_seed_accepts_decimal_and_hex() -> Result<(), String> {
+        let cases: &[(&str, u64)] = &[
+            ("0", 0),
+            ("42", 42),
+            ("18446744073709551615", u64::MAX),
+            ("0x0", 0),
+            ("0x5550535452445254", DEFAULT_SEED),
+            ("0X5550535452445254", DEFAULT_SEED),
+            ("0xffffffffffffffff", u64::MAX),
+        ];
+        for &(input, expected) in cases {
+            let got = parse_seed(input)?;
+            if got != expected {
+                return Err(format!(
+                    "parse_seed({input:?}) returned {got:#x}, expected {expected:#x}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parse_seed_rejects_malformed_values() -> Result<(), String> {
+        for bad in ["", "0x", "0X", "0x10000000000000000", "0xzz", "-1", "abc"] {
+            if let Ok(v) = parse_seed(bad) {
+                return Err(format!("expected parse_seed({bad:?}) to fail, got {v:#x}"));
+            }
+        }
+        Ok(())
     }
 }

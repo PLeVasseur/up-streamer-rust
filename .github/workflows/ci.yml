@@ -459,7 +459,7 @@ jobs:
           cargo +1.100.1 fmt --manifest-path "$drt_manifest" --check
           cargo +1.100.1 clippy --manifest-path "$drt_manifest" --locked --all-targets -- -D warnings
           UP_STREAMER_DRT_BIN="$drt_bin" UP_STREAMER_DRT_REQUIRE=1 \
-            cargo +1.100.1 test --manifest-path "$drt_manifest" --locked -- --nocapture
+            cargo +1.100.1 test --manifest-path "$drt_manifest" --locked -- --include-ignored --nocapture
           cargo +1.100.1 run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
 
       - name: Record mandatory disclosures
