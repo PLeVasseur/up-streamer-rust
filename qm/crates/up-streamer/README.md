@@ -17,13 +17,18 @@ frames without wire payload or metadata decoding.
 - **Synchronous single-frame adapter:** Configures `UStreamerKernel<1, 1, 0, 0, 1>` (1 route,
   1 forward slot, 0 retention, 0 retries) serving one ingress Unix domain socket connection to one
   egress Unix domain socket with a bounded egress write timeout.
-- **Synthetic kernel inputs:** Exact source reservation, encoding filter admission, and
-  payload-length limits are evaluated directly by `up-streamer-core`. However, this local IPC
-  adapter synthesizes deterministic UUIDv7 IDs anchored at `CREATED_BASE_MS`, hard-codes
-  `EnvelopeCheck::Valid` with `fields = 6`, marks metadata `MetadataReuse::Eligible` /
-  `ProtectionClaim::Unclaimed`, trusts sender-declared `age_ms` without reading a host wall clock,
-  and forwards `age_ms` unchanged across hops (`ttl_ms = 0` disables expiry regardless of `age_ms`).
-  Envelope screening and expiry are therefore nominal in this `LOCAL_IPC_ONLY` adapter.
+- **Synthetic IPC inputs vs. real `UAttributes` library path:** Exact source reservation,
+  encoding filter admission, and payload-length limits are evaluated directly by
+  `up-streamer-core`. The local IPC framing path (`process_frame` / `pump_stream`) synthesizes
+  deterministic UUIDv7 IDs anchored at `CREATED_BASE_MS`, hard-codes `EnvelopeCheck::Valid` with
+  `fields = 6`, trusts sender-declared `age_ms` without reading a host wall clock, and forwards
+  `age_ms` unchanged across hops (`ttl_ms = 0` disables expiry regardless of `age_ms`).
+  For transport-agnostic bridging without linking any transport or wire codec crate,
+  `AttributesCarrierInput` and `StreamerEngine::forward_with_attributes` drive the same
+  `UStreamerKernel` admission and settlement lifecycle from real `up_core::UAttributes` headers
+  (real UUIDv7 timestamps checked against caller `now_ms`, real `ttl`, `encoding`, `token`
+  length, and fail-closed `validate()` -> `EnvelopeCheck`), invoking a caller-supplied egress
+  sink closure with unchanged opaque metadata and payload bytes.
 - **Local socket semantics:** `write_frame` performs `write_all` + `flush` before settling
   `UStreamerKernel::forwarded`. On a local `UnixStream`, `flush` is a no-op, so `frames_forwarded`
   means only that the local OS kernel accepted the frame into the socket send buffer — not remote
