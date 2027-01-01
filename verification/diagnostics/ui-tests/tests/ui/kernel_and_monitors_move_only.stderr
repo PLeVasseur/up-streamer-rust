@@ -1,0 +1,185 @@
+error[E0599]: no method named `clone` found for struct `ValidatedStreamerConfig<N, S, R, M, E>` in the current scope
+  --> tests/ui/kernel_and_monitors_move_only.rs:31:27
+   |
+31 |     let _dup_cfg = config.clone();
+   |                           ^^^^^ method not found in `ValidatedStreamerConfig<2, 4, 2, 2, 1>`
+
+error[E0599]: no method named `clone` found for struct `UStreamerKernel<N, S, R, M, E>` in the current scope
+  --> tests/ui/kernel_and_monitors_move_only.rs:33:30
+   |
+33 |     let _dup_kernel = kernel.clone();
+   |                              ^^^^^
+   |
+help: there is a method `close` with a similar name, but with different arguments
+  --> $UP_STREAMER_CORE/src/routing.rs
+   |
+   |     pub fn close(&mut self, route: u32, closure: RouteClosure) -> Result<RouteClosure, RouteError> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `clone` found for struct `ForwardQueue<R>` in the current scope
+  --> tests/ui/kernel_and_monitors_move_only.rs:35:28
+   |
+35 |     let _dup_queue = queue.clone();
+   |                            ^^^^^ method not found in `ForwardQueue<2>`
+
+error[E0599]: no method named `clone` found for struct `LossCounters` in the current scope
+  --> tests/ui/kernel_and_monitors_move_only.rs:37:30
+   |
+37 |     let _dup_losses = losses.clone();
+   |                              ^^^^^ method not found in `LossCounters`
+
+error[E0599]: no method named `clone` found for struct `WorkerWatchdog<N>` in the current scope
+  --> tests/ui/kernel_and_monitors_move_only.rs:39:34
+   |
+39 |     let _dup_watchdog = watchdog.clone();
+   |                                  ^^^^^ method not found in `WorkerWatchdog<2>`
+
+error[E0277]: the trait bound `ValidatedStreamerConfig<2, 4, 2, 2, 1>: Clone` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:43:20
+   |
+43 |     assert_clone::<MonitoredConfig>();
+   |                    ^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `ValidatedStreamerConfig<2, 4, 2, 2, 1>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/kernel_and_monitors_move_only.rs:9:20
+   |
+ 9 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `ValidatedStreamerConfig<2, 4, 2, 2, 1>: Copy` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:44:19
+   |
+44 |     assert_copy::<MonitoredConfig>();
+   |                   ^^^^^^^^^^^^^^^ the trait `Copy` is not implemented for `ValidatedStreamerConfig<2, 4, 2, 2, 1>`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/kernel_and_monitors_move_only.rs:10:19
+   |
+10 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0277]: the trait bound `UStreamerKernel<2, 4, 2, 2, 1>: Clone` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:45:20
+   |
+45 |     assert_clone::<MonitoredKernel>();
+   |                    ^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `UStreamerKernel<2, 4, 2, 2, 1>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/kernel_and_monitors_move_only.rs:9:20
+   |
+ 9 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `UStreamerKernel<2, 4, 2, 2, 1>: Copy` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:46:19
+   |
+46 |     assert_copy::<MonitoredKernel>();
+   |                   ^^^^^^^^^^^^^^^ the trait `Copy` is not implemented for `UStreamerKernel<2, 4, 2, 2, 1>`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/kernel_and_monitors_move_only.rs:10:19
+   |
+10 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0277]: the trait bound `ForwardQueue<2>: Clone` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:47:20
+   |
+47 |     assert_clone::<ForwardQueue<2>>();
+   |                    ^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `ForwardQueue<2>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/kernel_and_monitors_move_only.rs:9:20
+   |
+ 9 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `ForwardQueue<2>: Copy` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:48:19
+   |
+48 |     assert_copy::<ForwardQueue<2>>();
+   |                   ^^^^^^^^^^^^^^^ the trait `Copy` is not implemented for `ForwardQueue<2>`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/kernel_and_monitors_move_only.rs:10:19
+   |
+10 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0277]: the trait bound `LossCounters: Clone` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:49:20
+   |
+49 |     assert_clone::<LossCounters>();
+   |                    ^^^^^^^^^^^^ the trait `Clone` is not implemented for `LossCounters`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/kernel_and_monitors_move_only.rs:9:20
+   |
+ 9 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `LossCounters: Copy` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:50:19
+   |
+50 |     assert_copy::<LossCounters>();
+   |                   ^^^^^^^^^^^^ the trait `Copy` is not implemented for `LossCounters`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/kernel_and_monitors_move_only.rs:10:19
+   |
+10 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0277]: the trait bound `WorkerWatchdog<2>: Clone` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:51:20
+   |
+51 |     assert_clone::<WorkerWatchdog<2>>();
+   |                    ^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `WorkerWatchdog<2>`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/kernel_and_monitors_move_only.rs:9:20
+   |
+ 9 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `WorkerWatchdog<2>: Copy` is not satisfied
+  --> tests/ui/kernel_and_monitors_move_only.rs:52:19
+   |
+52 |     assert_copy::<WorkerWatchdog<2>>();
+   |                   ^^^^^^^^^^^^^^^^^ the trait `Copy` is not implemented for `WorkerWatchdog<2>`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/kernel_and_monitors_move_only.rs:10:19
+   |
+10 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0382]: borrow of moved value: `config`
+  --> tests/ui/kernel_and_monitors_move_only.rs:14:19
+   |
+12 | fn config_consumed_by_kernel(config: MonitoredConfig) {
+   |                              ------ move occurs because `config` has type `ValidatedStreamerConfig<2, 4, 2, 2, 1>`, which does not implement the `Copy` trait
+13 |     let _kernel = UStreamerKernel::new(config);
+   |                                        ------ value moved here
+14 |     let _reused = config.route(1);
+   |                   ^^^^^^ value borrowed here after move
+
+error[E0382]: borrow of moved value: `kernel`
+  --> tests/ui/kernel_and_monitors_move_only.rs:19:18
+   |
+17 | fn kernel_use_after_move(kernel: MonitoredKernel) {
+   |                          ------ move occurs because `kernel` has type `UStreamerKernel<2, 4, 2, 2, 1>`, which does not implement the `Copy` trait
+18 |     let moved = kernel;
+   |                 ------ value moved here
+19 |     let _again = kernel.unreserved();
+   |                  ^^^^^^ value borrowed here after move
+
+error[E0382]: borrow of moved value: `watchdog`
+  --> tests/ui/kernel_and_monitors_move_only.rs:25:18
+   |
+23 | fn watchdog_use_after_move(watchdog: WorkerWatchdog<2>) {
+   |                            -------- move occurs because `watchdog` has type `WorkerWatchdog<2>`, which does not implement the `Copy` trait
+24 |     let moved = watchdog;
+   |                 -------- value moved here
+25 |     let _again = watchdog.is_exhausted();
+   |                  ^^^^^^^^ value borrowed here after move

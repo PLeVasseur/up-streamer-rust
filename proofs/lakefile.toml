@@ -23,6 +23,13 @@ globs = ["UpStreamerCore.+"]
 [[lean_lib]]
 name = "UpStreamerCoreAllProofs"
 
+# Standalone frozen `lake comparator` challenge contract (strictly outside
+# `defaultTargets` and `UpStreamerCoreAllProofs` so challenge `sorry` stubs never
+# enter the release proof graph, `up-lean-check`, or `nanoda_bin`).
+[[lean_lib]]
+name = "UpStreamerContract"
+srcDir = "contract"
+
 [[lean_exe]]
 name = "up-streamer-drt"
 srcDir = "drt"

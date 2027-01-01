@@ -1,0 +1,39 @@
+error[E0599]: no method named `clone` found for struct `ReverseReservation` in the current scope
+  --> tests/ui/reverse_reservation_move_only.rs:16:24
+   |
+16 |     let _dup = reverse.clone();
+   |                        ^^^^^ method not found in `ReverseReservation`
+
+error[E0277]: the trait bound `ReverseReservation: Clone` is not satisfied
+  --> tests/ui/reverse_reservation_move_only.rs:20:20
+   |
+20 |     assert_clone::<ReverseReservation>();
+   |                    ^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `ReverseReservation`
+   |
+note: required by a bound in `assert_clone`
+  --> tests/ui/reverse_reservation_move_only.rs:4:20
+   |
+ 4 | fn assert_clone<T: Clone>() {}
+   |                    ^^^^^ required by this bound in `assert_clone`
+
+error[E0277]: the trait bound `ReverseReservation: Copy` is not satisfied
+  --> tests/ui/reverse_reservation_move_only.rs:21:19
+   |
+21 |     assert_copy::<ReverseReservation>();
+   |                   ^^^^^^^^^^^^^^^^^^ the trait `Copy` is not implemented for `ReverseReservation`
+   |
+note: required by a bound in `assert_copy`
+  --> tests/ui/reverse_reservation_move_only.rs:5:19
+   |
+ 5 | fn assert_copy<T: Copy>() {}
+   |                   ^^^^ required by this bound in `assert_copy`
+
+error[E0382]: use of moved value: `reverse`
+ --> tests/ui/reverse_reservation_move_only.rs:9:18
+  |
+7 | fn use_after_move(reverse: ReverseReservation) {
+  |                   ------- move occurs because `reverse` has type `ReverseReservation`, which does not implement the `Copy` trait
+8 |     let moved = reverse;
+  |                 ------- value moved here
+9 |     let _again = reverse;
+  |                  ^^^^^^^ value used here after move

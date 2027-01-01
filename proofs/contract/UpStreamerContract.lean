@@ -1,0 +1,500 @@
+-- SPDX-License-Identifier: Apache-2.0
+import UpStreamerCore.Proofs.Headline
+
+/-! # Frozen `lake comparator` challenge contract for `up-streamer-core`
+
+This standalone library sits strictly outside `UpStreamerCoreAllProofs` and `defaultTargets` in
+`proofs/lakefile.toml`. Its `sorry` stubs freeze 54 headline refinement statements across
+carrier `is_uprotocol` screening and expiry, forwarding routes and loss accounting, bounded
+queue admission/eviction/retention, routing slot reservation, kernel transitions, unreserved
+overflow latching, and worker watchdog budget exhaustion so stock
+`lake comparator --config comparator.json --paranoid` rejects any weakened, missing, or
+axiom-tainted theorem in `UpStreamerCoreAllProofs` across all 6 independent Lean kernels. -/
+
+set_option warn.sorry false
+
+open Aeneas Aeneas.Std Result
+open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
+open UpStreamerCore UpStreamerCoreProofs
+
+namespace UpStreamerContract
+
+section Carrier
+
+theorem opaque_carrier_new_refines (f : Frame)
+    (h : carrier.CarrierHeader) (b : carrier.CarrierBody) (e : carrier.MetadataEvidence)
+    (hw : h.fields.val = width f)
+    (hhi : (msbWord h.id).val = f.id.high.toNat)
+    (hlo : (lsbWord h.id).val = f.id.low.toNat) :
+    carrier.OpaqueCarrier.impl.new h b e =
+      ok (if f.id.valid then .Ok ⟨h, b, e⟩ else .Err .Malformed) := by
+  sorry
+
+theorem opaque_carrier_check_expiry_non_uprotocol_refused (c : carrier.OpaqueCarrier)
+    (httl : c.header.ttl_ms.val ≠ 0) (hbad : isUProtocolModel c.header.id = false)
+    (wall : Option Std.U64) :
+    carrier.OpaqueCarrier.impl.check_expiry c wall = ok (.Err .Expired) := by
+  sorry
+
+theorem opaque_carrier_check_expiry_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
+    ∃ o, carrier.OpaqueCarrier.impl.check_expiry c wall = ok o ∧
+      refusalOf o = expiry f (wall.map (·.val)) := by
+  sorry
+
+theorem opaque_carrier_created_ms_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = f.id.created := by
+  sorry
+
+theorem opaque_carrier_header_width_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
+    ∃ w, carrier.OpaqueCarrier.impl.header_width c = ok w ∧ w.val = headerWidth f := by
+  sorry
+
+end Carrier
+
+section ForwardingRoutes
+
+theorem forward_route_new_refines {M E : Std.Usize} (d : config.RouteDescriptor M E) :
+    (routing.ForwardRoute.impl.new d = ok (.Ok ⟨d⟩) ↔
+      d.queue.retention.val ≤ d.queue.capacity.val ∧ MonitorList d.monitors) ∧
+    (∀ key r, RouteMatches key ⟨d⟩ r → routing.ForwardRoute.impl.new d =
+      ok (if r.slots ≤ r.capacity then .Ok ⟨d⟩ else .Err .RetentionExceedsCapacity)) := by
+  sorry
+
+theorem forward_route_reserves_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
+    (hk : key f.source = key r.source → f.source = r.source) :
+    routing.ForwardRoute.impl.reserves ρ c = ok (reserves r f) := by
+  sorry
+
+theorem encoding_filter_accepts_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
+    (x : config.EncodingFilter E) (hx : ρ.descriptor.payload.encoding_filter = some x)
+    (e : Std.U16) :
+    ∃ b, config.EncodingFilter.impl.accepts x e = ok b ∧
+      ∃ admitted, r.encoding = some (x.filter.val, admitted) ∧ (b = true ↔ toU16 e ∈ admitted) := by
+  sorry
+
+theorem forward_route_check_body_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
+    (b : carrier.CarrierBody) (p : Payload) (hb : BodyMatches b p) :
+    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧ refusalOf o = checkPayload r p := by
+  sorry
+
+theorem forward_route_check_limits_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
+    (hk : key f.source = key r.source → f.source = r.source) :
+    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧ refusalOf o = limits r f := by
+  sorry
+
+theorem forward_route_check_frame_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
+    (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
+    (wall : Option Std.U64) :
+    ∃ o, routing.ForwardRoute.impl.check_frame ρ c gate wall = ok o ∧
+      refusalOf o = refusal r (isClosed gate) (wall.map (·.val)) f := by
+  sorry
+
+theorem forward_route_admit_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
+    (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
+    (wall : Option Std.U64) :
+    ∃ v, routing.ForwardRoute.impl.admit ρ c gate wall = ok v ∧
+      match v, refusal r (isClosed gate) (wall.map (·.val)) f with
+      | .Ok p, none => PlacementMatches p (transfer r f)
+      | .Err e, some why => absCause e = why
+      | _, _ => False := by
+  sorry
+
+theorem forward_route_declares_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
+    (cl : routing.RouteClosure) :
+    routing.ForwardRoute.impl.declares ρ cl = ok (declared r (absClosure cl)) := by
+  sorry
+
+theorem retry_disposition_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
+    (x : forwarding.FailedSubmit) :
+    ∃ d, forwarding.retry_disposition ρ x = ok d ∧
+      absDisposition d = failed r (absStatus x.status) x.has_room x.fuel.val := by
+  sorry
+
+theorem failure_disposition_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (t : Ticket) (ht : t.frame = f)
+    (x : forwarding.FailedSubmit) (hfuel : t.fuel = x.fuel.val) (gate : routing.RouteGate)
+    (wall : Option Std.U64) :
+    ∃ d, forwarding.failure_disposition ρ c gate wall x = ok d ∧
+      absDisposition d =
+        postFailure r (isClosed gate) t (wall.map (·.val)) (absStatus x.status) x.has_room := by
+  sorry
+
+theorem victim_cause_refines (key : Uri → Std.U64) (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (s : State) (x : Nat)
+    (vt : Ticket) (hp : s.pending x = some vt) (hf : vt.frame = f) (gate : routing.RouteGate)
+    (hg : s.gate.isSome = isClosed gate) (wall : Option Std.U64) :
+    ∃ e, forwarding.victim_cause c gate wall = ok e ∧
+      absCause e = victimCause s x (wall.map (·.val)) := by
+  sorry
+
+theorem forward_attempt_plan_refines {M E : Std.Usize} (key : Uri → Std.U64)
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
+    (b : carrier.CarrierBody) (f : Frame) (hb : BodyMatches b f.payload)
+    (ordinal : Std.U64) (n : Std.U32) :
+    ∃ a, forwarding.ForwardAttempt.impl.plan ρ ordinal n b = ok a ∧
+      a.loan.map (fun k => (k.route.val, k.ordinal.val, k.attempt.val)) =
+        (attempt r ordinal.val f n.val).slot ∧
+      a.copies.val = (attempt r ordinal.val f n.val).copies := by
+  sorry
+
+theorem loss_counters_covers_refines (lc : forwarding.LossCounters) (r : Route)
+    (h : lc.filter.map (·.val) = r.encoding.map (·.1)) (e : forwarding.ForwardError) :
+    ∃ b, forwarding.LossCounters.impl.covers lc e = ok b ∧
+      (b = true ↔ ∀ k, absCause e = .encoding k → r.encoding.map (·.1) = some k) := by
+  sorry
+
+theorem loss_counters_record_refines (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
+    ∃ b lc', forwarding.LossCounters.impl.record lc e = ok (b, lc') ∧
+      b = (cellOf lc e).isSome ∧ lc'.filter = lc.filter ∧
+      (∀ e', tallyModel lc' e' =
+        if (cellOf lc e).isSome ∧ cellOf lc e' = cellOf lc e then bumpModel (tallyModel lc e')
+        else tallyModel lc e') ∧
+      ∀ e', absTally (tallyModel lc' e') =
+        if (cellOf lc e).isSome ∧ cellOf lc e' = cellOf lc e then (absTally (tallyModel lc e')).bump
+        else absTally (tallyModel lc e') := by
+  sorry
+
+end ForwardingRoutes
+
+section Queue
+
+theorem forward_queue_new_refines (R n : Std.Usize) :
+    ∃ v, queue.ForwardQueue.impl.new R n = ok v ∧
+      (n.val ≤ R.val → ∃ q, v = .Ok q ∧ ownersOf q = ({} : State).owners ∧ q.bound = n) ∧
+      (R.val < n.val → v = .Err .RetentionExceedsStorage) := by
+  sorry
+
+theorem forward_queue_has_room_refines {R : Std.Usize} (q : queue.ForwardQueue R) (hw : QueueWf q)
+    (r : Route) (s : State) (h : ownersOf q = s.owners) (hb : q.bound.val = r.slots)
+    (i : Std.U64) :
+    queue.ForwardQueue.impl.has_room q i = ok (hasRoom r s i.val) := by
+  sorry
+
+theorem forward_queue_oldest_parked_refines {R : Std.Usize} (q : queue.ForwardQueue R)
+    (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners) (hs : StagesMatch q s) :
+    ∃ o, queue.ForwardQueue.impl.oldest_parked q = ok o ∧ o.map (·.val) = s.parked.head? := by
+  sorry
+
+theorem forward_queue_park_refines {R : Std.Usize} (key : Uri → Std.U64) (r : Route)
+    (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners)
+    (hb : q.bound.val = r.slots) (hret : s.owners.length ≤ r.slots)
+    (ht : PendingCarriers key r q s) (i : Std.U64) (c : carrier.OpaqueCarrier) (t : Ticket)
+    (hretry : i.val ∈ s.owners → s.pending i.val = some t)
+    (hfresh : i.val ∉ s.owners → CarrierMatches key r t.frame c) :
+    ∃ res q', queue.ForwardQueue.impl.park q i c = ok (res, q') ∧
+      (hasRoom r s i.val = true →
+        res = .Ok () ∧ QueueWf q' ∧ q'.bound = q.bound ∧
+        ownersOf q' = (enqueue s i.val t).owners ∧
+        PendingCarriers key r q' (enqueue s i.val t) ∧
+        queue.ForwardQueue.impl.stage q' i = ok (some .Parked) ∧
+        (i.val ∈ s.owners → queue.ForwardQueue.impl.carrier q' i =
+          queue.ForwardQueue.impl.carrier q i)) ∧
+      (hasRoom r s i.val = false → res = .Err .Full ∧ q' = q) := by
+  sorry
+
+theorem forward_queue_remove_refines {R : Std.Usize} (q : queue.ForwardQueue R) (hw : QueueWf q)
+    (s : State) (h : ownersOf q = s.owners) (i : Std.U64) :
+    ∃ res q', queue.ForwardQueue.impl.remove q i = ok (res, q') ∧
+      (s.owners.contains i.val = true → res = .Ok ()) ∧
+      (s.owners.contains i.val = false → res = .Err .NotRetained ∧ q' = q) ∧
+      ownersOf q' = s.owners.erase i.val ∧ QueueWf q' ∧ q'.bound = q.bound ∧
+      entriesOf q' = (entriesOf q).filter fun e => e.ordinal != i := by
+  sorry
+
+theorem forward_queue_mark_invoked_refines {R : Std.Usize} (q : queue.ForwardQueue R)
+    (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners) (i : Std.U64) :
+    ∃ res q', queue.ForwardQueue.impl.mark_invoked q i = ok (res, q') ∧
+      (s.owners.contains i.val = true →
+        res = .Ok () ∧ ownersOf q' = s.owners ∧ QueueWf q' ∧ q'.bound = q.bound ∧
+          (heldBy q' i).map (·.stage) = some .Invoked) ∧
+      (s.owners.contains i.val = false → res = .Err .NotRetained ∧ q' = q) := by
+  sorry
+
+theorem forward_queue_stage_refines {R : Std.Usize} (q : queue.ForwardQueue R) (hw : QueueWf q)
+    (s : State) (h : ownersOf q = s.owners) (hs : StagesMatch q s) (i : Std.U64) :
+    ∃ o, queue.ForwardQueue.impl.stage q i = ok o ∧
+      o.map absStage = if i.val ∈ s.owners then (s.pending i.val).map (·.stage) else none := by
+  sorry
+
+theorem forward_queue_carrier_refines {R : Std.Usize} (key : Uri → Std.U64) (r : Route)
+    (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners)
+    (ht : PendingCarriers key r q s) (i : Std.U64) :
+    ∃ o, queue.ForwardQueue.impl.carrier q i = ok o ∧
+      (i.val ∈ s.owners → ∃ c t, o = some c ∧ s.pending i.val = some t ∧
+        CarrierMatches key r t.frame c) ∧ (i.val ∉ s.owners → o = none) := by
+  sorry
+
+end Queue
+
+section RoutingKernel
+
+theorem reverse_reservation_vacant_refines :
+    ∃ v, routing.ReverseReservation.impl.vacant = ok v ∧
+      v.holder.map (·.val) = ({} : State).busy := by
+  sorry
+
+theorem reverse_reservation_claim_refines (v : routing.ReverseReservation) (s : State)
+    (h : v.holder.map (·.val) = s.busy) (i : Std.U64) :
+    ∃ res v', routing.ReverseReservation.impl.claim v i = ok (res, v') ∧
+      (s.busy.isNone = true → res = .Ok () ∧ v'.holder.map (·.val) = some i.val) ∧
+      (s.busy.isNone = false → res = .Err .Occupied ∧ v'.holder.map (·.val) = s.busy) := by
+  sorry
+
+theorem reverse_reservation_release_refines (v : routing.ReverseReservation) (s : State)
+    (h : v.holder.map (·.val) = s.busy) (i : Std.U64) :
+    ∃ res v', routing.ReverseReservation.impl.release v i = ok (res, v') ∧
+      v'.holder.map (·.val) = (if s.busy == some i.val then none else s.busy) ∧
+      (res = .Ok () ↔ s.busy == some i.val) := by
+  sorry
+
+theorem validated_streamer_config_new_refines (key : Uri → Std.U64) (N S R M E : Std.Usize) :
+    ∃ c, routing.ValidatedStreamerConfig.impl.new N S R M E = ok c ∧
+      TableMatches key c.table (([] : List Route).map fun r => (r, ({} : State))) := by
+  sorry
+
+theorem validated_streamer_config_add_route_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (c : routing.ValidatedStreamerConfig N S R M E) (rs : List Route)
+    (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State))))
+    (d : config.RouteDescriptor M E) (r : Route) (hr : RouteMatches key ⟨d⟩ r)
+    (hk : ∀ x ∈ rs, key r.source = key x.source → r.source = x.source) :
+    ∃ res c', routing.ValidatedStreamerConfig.impl.add_route c d = ok (res, c') ∧
+      (∀ e, res = .Err e → c' = c ∧ match e with
+        | .RetentionExceedsCapacity => r.capacity < r.slots
+        | .SparseMonitors => False
+        | .DuplicateId => (activateChecked (r :: rs)).isSome = false ∧ r.id ∈ rs.map (·.id)
+        | .DuplicateSource =>
+          (activateChecked (r :: rs)).isSome = false ∧ r.source ∈ rs.map (·.source)
+        | .CapacityExceedsStorage => S.val < r.capacity
+        | .RetentionExceedsStorage => R.val < r.slots
+        | .DeploymentFull => rs.length = N.val) ∧
+      (res = .Ok () → r.slots ≤ r.capacity ∧ r.capacity ≤ S.val ∧
+        (activateChecked (r :: rs)).isSome = true ∧ ∃ pre post, rs = pre ++ post ∧
+          TableMatches key c'.table ((pre ++ r :: post).map fun r => (r, ({} : State)))) := by
+  sorry
+
+theorem validated_streamer_config_route_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (c : routing.ValidatedStreamerConfig N S R M E)
+    (rs : List Route) (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State))))
+    (id : Std.U32) :
+    ∃ o, routing.ValidatedStreamerConfig.impl.route c id = ok o ∧
+      ((∃ ρ, ∃ r ∈ rs, o = some ρ ∧ r.id = id.val ∧ RouteMatches key ρ r) ∨
+        (o = none ∧ ∀ r ∈ rs, r.id ≠ id.val)) := by
+  sorry
+
+theorem ustreamer_kernel_new_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (c : routing.ValidatedStreamerConfig N S R M E) (rs : List Route)
+    (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State)))) :
+    ∃ k st, routing.UStreamerKernel.impl.new c = ok k ∧ activateChecked rs = some st ∧
+      KernelMatches key k st := by
+  sorry
+
+theorem ustreamer_kernel_route_for_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (f : Frame) (c : carrier.OpaqueCarrier)
+    (hsrc : c.header.source = key f.source)
+    (hk : ∀ x ∈ st.routes, key f.source = key x.1.source → f.source = x.1.source) :
+    ∃ o, routing.UStreamerKernel.impl.route_for k c = ok o ∧
+      o.map (·.val) = (st.routes.find? fun x => reserves x.1 f).map (·.1.id) := by
+  sorry
+
+theorem ustreamer_kernel_ingest_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hsrc : c.header.source = key f.source)
+    (hc : ∀ x ∈ st.routes, reserves x.1 f = true → CarrierMatches key x.1 f c)
+    (hk : ∀ x ∈ st.routes, key f.source = key x.1.source → f.source = x.1.source)
+    (hmax : ∀ L ∈ lanesOf k.table, L.next.val ≠ 2 ^ 64 - 1)
+    (cap : queue.QueueCapacity) (wall : Option Std.U64) (who : CounterOwner) (rev : Reverse) :
+    ∃ res k', routing.UStreamerKernel.impl.ingest k c cap wall = ok (res, k') ∧
+      KernelMatches key k'
+        (Streamer.ingest st f (absCapacity cap) (wall.map (·.val)) who rev) ∧
+      ((∃ L ∈ lanesOf k.table, ∃ x ∈ st.routes, reserves x.1 f = true ∧
+          LaneMatches key L x.1 x.2 ∧ ∃ L' ∈ lanesOf k'.table,
+          LaneMatches key L' x.1 (receiveCore x.1 x.2 (.message f) (absCapacity cap)
+            (wall.map (·.val)) who rev) ∧ IngestOutcome L L' x.1 x.2 f cap (wall.map (·.val)) res) ∨
+        ((∀ x ∈ st.routes, reserves x.1 f = false) ∧ res = .Unreserved)) := by
+  sorry
+
+theorem ustreamer_kernel_forwarded_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) (id : Std.U32) (o : Std.U64) :
+    ∃ res k', routing.UStreamerKernel.impl.forwarded k id o = ok (res, k') ∧
+      KernelMatches key k' (onRoute st id.val fun _ s =>
+        (s.pending o.val).elim s fun t => settle s o.val (.forwarded t.carrier)) ∧
+      ((∃ x ∈ st.routes, x.1.id = id.val ∧
+          ((x.2.pending o.val).isSome → res = .Ok ()) ∧
+          (x.2.pending o.val = none → res = .Err .NotLive)) ∨
+        ((∀ x ∈ st.routes, x.1.id ≠ id.val) ∧ res = .Err .UnknownRoute ∧ k' = k)) := by
+  sorry
+
+theorem ustreamer_kernel_discard_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) (id : Std.U32) (o : Std.U64) (e : forwarding.ForwardError)
+    (rev : Reverse) :
+    ∃ res k', routing.UStreamerKernel.impl.discard k id o e = ok (res, k') ∧
+      KernelMatches key k' (onRoute st id.val fun r s =>
+        if inDomain r (absCause e) then drop r s o.val (absCause e) rev else s) ∧
+      ((∃ L L' x, x ∈ st.routes ∧ x.1.id = id.val ∧
+          L ∈ lanesOf k.table ∧ L' ∈ lanesOf k'.table ∧
+          LaneMatches key L x.1 x.2 ∧ LaneMatches key L' x.1
+            (if inDomain x.1 (absCause e) then drop x.1 x.2 o.val (absCause e) rev else x.2) ∧
+          (inDomain x.1 (absCause e) = false → res = .Err .ForeignCause) ∧
+          (inDomain x.1 (absCause e) = true → x.2.pending o.val = none → res = .Err .NotLive) ∧
+          (inDomain x.1 (absCause e) = true → (x.2.pending o.val).isSome → res = .Ok () ∧
+            forwarding.LossCounters.impl.record L.losses e = ok (true, L'.losses))) ∨
+        ((∀ x ∈ st.routes, x.1.id ≠ id.val) ∧ res = .Err .UnknownRoute ∧ k' = k)) := by
+  sorry
+
+theorem ustreamer_kernel_release_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) (id : Std.U32) (o : Std.U64) (wall : Option Nat) (rev : Reverse) :
+    ∃ res k', routing.UStreamerKernel.impl.release k id o = ok (res, k') ∧
+      KernelMatches key k' (onRoute st id.val fun r s => step r s wall rev (.release o.val)) ∧
+      ((∃ x ∈ st.routes, x.1.id = id.val ∧
+          (o.val ∈ x.2.occupied ∧ IsDiscarded x.2 o.val → res = .Ok ()) ∧
+          (¬ (o.val ∈ x.2.occupied ∧ IsDiscarded x.2 o.val) → res = .Err .NotAwaitingRelease)) ∨
+        ((∀ x ∈ st.routes, x.1.id ≠ id.val) ∧ res = .Err .UnknownRoute ∧ k' = k)) := by
+  sorry
+
+theorem ustreamer_kernel_close_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) (id : Std.U32) (cl : routing.RouteClosure) (wall : Option Nat)
+    (rev : Reverse) :
+    ∃ res k', routing.UStreamerKernel.impl.close k id cl = ok (res, k') ∧
+      KernelMatches key k' (onRoute st id.val fun r s => step r s wall rev (.close (absClosure cl))) ∧
+      ((∃ x ∈ st.routes, x.1.id = id.val ∧
+          (declared x.1 (absClosure cl) = true → ∃ first, res = .Ok first ∧
+            some (absClosure first) = (step x.1 x.2 wall rev (.close (absClosure cl))).gate) ∧
+          (declared x.1 (absClosure cl) = false → res = .Err .UndeclaredClosure)) ∨
+        ((∀ x ∈ st.routes, x.1.id ≠ id.val) ∧ res = .Err .UnknownRoute ∧ k' = k)) := by
+  sorry
+
+theorem ustreamer_kernel_occupied_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun n _ s => n.val = s.occupied.length)
+      (routing.UStreamerKernel.impl.occupied k id) := by
+  sorry
+
+theorem ustreamer_kernel_awaiting_release_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun n _ s => n.val = (s.occupied.filter fun i => match s.journal i with
+        | some (.discarded _) => true
+        | _ => false).length) (routing.UStreamerKernel.impl.awaiting_release k id) := by
+  sorry
+
+theorem ustreamer_kernel_gate_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun g _ s => isClosed g = s.gate.isSome)
+      (routing.UStreamerKernel.impl.gate k id) := by
+  sorry
+
+theorem ustreamer_kernel_closure_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun c _ s => c.map absClosure = s.gate)
+      (routing.UStreamerKernel.impl.closure k id) := by
+  sorry
+
+theorem ustreamer_kernel_retained_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun n _ s => n.val = s.owners.length)
+      (routing.UStreamerKernel.impl.retained k id) := by
+  sorry
+
+theorem ustreamer_kernel_losses_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun (l : forwarding.LossCounters) r s =>
+      l.filter.map (·.val) = r.encoding.map (·.1) ∧ LossesMatch l r s ∧
+      ∀ e, ∃ n b, forwarding.LossCounters.impl.count l e = ok n ∧
+        forwarding.LossCounters.impl.has_overflowed l e = ok b ∧
+        UInt32.ofNat n.val = (if inDomain r (absCause e) then counter s (absCause e) else 0) ∧
+        b = (if inDomain r (absCause e) then decide (0xffffffff < lossCount s (absCause e))
+             else false)) (routing.UStreamerKernel.impl.losses k id) := by
+  sorry
+
+theorem ustreamer_kernel_unreserved_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st) :
+    ∃ n, routing.UStreamerKernel.impl.unreserved k = ok n ∧ UInt32.ofNat n.val = st.unreserved := by
+  sorry
+
+theorem ustreamer_kernel_unreserved_has_overflowed_refines {N S R M E : Std.Usize}
+    {key : Uri → Std.U64} (k : routing.UStreamerKernel N S R M E) (st : Streamer)
+    (hm : KernelMatches key k st) :
+    ∃ b, routing.UStreamerKernel.impl.unreserved_has_overflowed k = ok b ∧
+      b = st.unreservedReport.overflow := by
+  sorry
+
+theorem ustreamer_kernel_has_internal_fault_refines {N S R M E : Std.Usize} {key : Uri → Std.U64}
+    (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+    (id : Std.U32) :
+    Answers st id (fun b _ _ => b = false)
+      (routing.UStreamerKernel.impl.has_internal_fault k id) := by
+  sorry
+
+end RoutingKernel
+
+section Watchdog
+
+theorem worker_watchdog_new_refines {N : Std.Usize} (budgets : Array Std.U32 N) :
+    ∃ w, watchdog.WorkerWatchdog.impl.new budgets = ok w ∧ w.budgets = budgets ∧ WatchWf w ∧
+      ∀ i j, WatchMatches w i j {} := by
+  sorry
+
+theorem worker_watchdog_is_exhausted_refines {N : Std.Usize} (rl rr : Route)
+    (w : watchdog.WorkerWatchdog N) (hw : WatchWf w) (i j : Std.Usize) (hi : i.val < N.val)
+    (hj : j.val < N.val) (p : Pool) (h : WatchMatches w i.val j.val p) :
+    ∃ b, watchdog.WorkerWatchdog.impl.is_exhausted w = ok b ∧
+      (b = true → ∀ a, dispatch rl rr (budgetAt w i.val) (budgetAt w j.val) p a = p) ∧
+      ((∀ k < N.val, k = i.val ∨ k = j.val) → (b = true ↔
+        p.spentLeft + p.spentRight ≥ budgetAt w i.val + budgetAt w j.val)) := by
+  sorry
+
+theorem worker_watchdog_charge_refines {N : Std.Usize} (rl rr : Route)
+    (w : watchdog.WorkerWatchdog N) (hw : WatchWf w) (i j : Std.Usize) (hi : i.val < N.val)
+    (hj : j.val < N.val) (hij : i.val ≠ j.val) (p : Pool) (h : WatchMatches w i.val j.val p)
+    (first : Bool) (a : Input) :
+    ∃ res w', watchdog.WorkerWatchdog.impl.charge w (if first then i else j) = ok (res, w') ∧
+      w'.budgets = w.budgets ∧ WatchWf w' ∧
+      WatchMatches w' i.val j.val
+        (dispatch rl rr (budgetAt w i.val) (budgetAt w j.val) p (first, a)) ∧
+      (res = .Ok () ↔
+        (dispatch rl rr (budgetAt w i.val) (budgetAt w j.val) p (first, a)).spentLeft +
+          (dispatch rl rr (budgetAt w i.val) (budgetAt w j.val) p (first, a)).spentRight =
+        p.spentLeft + p.spentRight + 1) := by
+  sorry
+
+theorem worker_watchdog_spent_refines {N : Std.Usize} (w : watchdog.WorkerWatchdog N)
+    (i j : Std.Usize) (hi : i.val < N.val) (p : Pool) (h : WatchMatches w i.val j.val p) :
+    ∃ n, watchdog.WorkerWatchdog.impl.spent w i = ok (some n) ∧ n.val = p.spentLeft := by
+  sorry
+
+theorem worker_watchdog_rearm_refines {N : Std.Usize} (w : watchdog.WorkerWatchdog N)
+    (a b : State) :
+    ∃ w', watchdog.WorkerWatchdog.impl.rearm w = ok w' ∧ w'.budgets = w.budgets ∧ WatchWf w' ∧
+      ∀ i j, WatchMatches w' i j { left := a, right := b } := by
+  sorry
+
+end Watchdog
+
+end UpStreamerContract

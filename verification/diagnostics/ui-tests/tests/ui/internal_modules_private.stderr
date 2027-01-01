@@ -1,0 +1,115 @@
+error[E0603]: module `carrier` is private
+ --> tests/ui/internal_modules_private.rs:2:23
+  |
+2 | use up_streamer_core::carrier::OpaqueCarrier;
+  |                       ^^^^^^^  ------------- struct `OpaqueCarrier` is not publicly re-exported
+  |                       |
+  |                       private module
+  |
+note: the module `carrier` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod carrier;
+  | ^^^^^^^^^^^
+
+error[E0603]: module `config` is private
+ --> tests/ui/internal_modules_private.rs:3:23
+  |
+3 | use up_streamer_core::config::code_bit;
+  |                       ^^^^^^ private module
+  |
+note: the module `config` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod config;
+  | ^^^^^^^^^^
+
+error[E0603]: module `forwarding` is private
+ --> tests/ui/internal_modules_private.rs:4:23
+  |
+4 | use up_streamer_core::forwarding::LossTally;
+  |                       ^^^^^^^^^^ private module
+  |
+note: the module `forwarding` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod forwarding;
+  | ^^^^^^^^^^^^^^
+
+error[E0603]: module `queue` is private
+ --> tests/ui/internal_modules_private.rs:5:23
+  |
+5 | use up_streamer_core::queue::ForwardQueue;
+  |                       ^^^^^  ------------ struct `ForwardQueue` is not publicly re-exported
+  |                       |
+  |                       private module
+  |
+note: the module `queue` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod queue;
+  | ^^^^^^^^^
+
+error[E0603]: module `routing` is private
+ --> tests/ui/internal_modules_private.rs:6:23
+  |
+6 | use up_streamer_core::routing::{LaneTable, RouteLane};
+  |                       ^^^^^^^ private module
+  |
+note: the module `routing` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod routing;
+  | ^^^^^^^^^^^
+
+error[E0603]: module `slots` is private
+ --> tests/ui/internal_modules_private.rs:7:23
+  |
+7 | use up_streamer_core::slots::{ForwardSlot, SlotLedger, SlotTally};
+  |                       ^^^^^   ----------- enum `ForwardSlot` is not publicly re-exported
+  |                       |
+  |                       private module
+  |
+note: the module `slots` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod slots;
+  | ^^^^^^^^^
+
+error[E0603]: module `slots` is private
+ --> tests/ui/internal_modules_private.rs:7:23
+  |
+7 | use up_streamer_core::slots::{ForwardSlot, SlotLedger, SlotTally};
+  |                       ^^^^^ private module
+  |
+note: the module `slots` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod slots;
+  | ^^^^^^^^^
+
+error[E0603]: module `slots` is private
+ --> tests/ui/internal_modules_private.rs:7:23
+  |
+7 | use up_streamer_core::slots::{ForwardSlot, SlotLedger, SlotTally};
+  |                       ^^^^^ private module             --------- enum `SlotTally` is not publicly re-exported
+  |
+note: the module `slots` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod slots;
+  | ^^^^^^^^^
+
+error[E0603]: module `watchdog` is private
+ --> tests/ui/internal_modules_private.rs:8:23
+  |
+8 | use up_streamer_core::watchdog::WorkerWatchdog;
+  |                       ^^^^^^^^  -------------- struct `WorkerWatchdog` is not publicly re-exported
+  |                       |
+  |                       private module
+  |
+note: the module `watchdog` is defined here
+ --> $UP_STREAMER_CORE/src/lib.rs
+  |
+  | mod watchdog;
+  | ^^^^^^^^^^^^

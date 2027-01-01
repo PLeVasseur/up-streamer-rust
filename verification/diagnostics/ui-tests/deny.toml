@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone cargo-deny policy for the `ui-tests` diagnostic lane (`trybuild =1.0.121`).
+# Keeps root `deny.toml` and `safety-core/` untouched.
+
+[graph]
+all-features = true
+
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "ISC",
+  "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+allow-workspace = true
+highlight = "all"
+
+[bans.build]
+executables = "deny"
+interpreted = "allow"
+include-dependencies = true
+include-archives = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/PLeVasseur/up-rust"]
