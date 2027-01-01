@@ -694,15 +694,16 @@ fn ipc_rejects_aliased_paths_and_oversized_max_payload_before_binding() {
 }
 
 #[test]
-fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
-    let tmp = TempDirGuard::new("sigterm-recovery").expect("temp dir");
+fn ipc_duplicate_launch_before_client_fails_closed_without_disturbing_live_listener() {
+    let tmp = TempDirGuard::new("dup-before-client").expect("temp dir");
     let ingress_sock = tmp.path().join("ingress.sock");
     let egress_sock = tmp.path().join("egress.sock");
     let ready_file = tmp.path().join("streamer.ready");
 
     let receiver_listener = UnixListener::bind(&egress_sock).expect("bind receiver egress socket");
 
-    // 1. Start live instance #1 and establish its ingress connection so #1 stays alive.
+    // 1. Start live instance #1 and wait until it is bound, egress-connected, and ready
+    //    (blocked in accept() BEFORE its real ingress client connects).
     let mut child1 = spawn_streamer(
         &ingress_sock,
         &egress_sock,
@@ -721,10 +722,10 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
     )
     .expect("child 1 ready");
     let mut egress1 = accept_with_timeout(&receiver_listener, IO_TIMEOUT).expect("accept egress 1");
-    let mut ingress1 = connect_with_timeouts(&ingress_sock, IO_TIMEOUT).expect("connect 1");
 
-    // 2. While #1 is live, starting #2 on the same paths MUST fail without unlinking
-    //    #1's ingress socket or clobbering #1's ready file.
+    // 2. Launch duplicate instance #2 BEFORE instance #1's real ingress client connects.
+    //    Instance #2 must fail closed on AddrInUse without connecting to or unlinking
+    //    instance #1's ingress socket or clobbering its ready file.
     let child2 = spawn_streamer(
         &ingress_sock,
         &egress_sock,
@@ -739,7 +740,7 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
         .expect("child 2 exited");
     assert!(
         !out2.status.success(),
-        "second streamer on live socket must fail"
+        "second streamer on occupied socket must fail closed"
     );
     assert!(
         out2.stderr.contains("Address already in use"),
@@ -756,17 +757,92 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
         "live ready file must still report pid1={pid1}, got: {ready_contents:?}"
     );
 
-    // Prove #1 is still healthy and forwards GOLDEN_WIRE_1 untouched.
+    // Confirm instance #1 was neither poked out of accept() nor exited early.
+    verify_no_egress_bytes(&mut egress1, SILENCE_WINDOW)
+        .expect("instance 1 egress stream must remain open and idle");
+    assert!(
+        child1
+            .child_mut()
+            .expect("child 1 ref")
+            .try_wait()
+            .expect("poll child 1")
+            .is_none(),
+        "instance 1 must still be running after duplicate launch fails closed"
+    );
+
+    // 3. Now connect instance #1's real ingress client and verify it still forwards
+    //    the golden frame cleanly and cleans up on normal exit.
+    let mut ingress1 = connect_with_timeouts(&ingress_sock, IO_TIMEOUT).expect("connect 1");
     ingress1
         .write_all(GOLDEN_WIRE_1)
         .expect("write golden frame to live instance 1");
+    ingress1.flush().expect("flush golden frame 1");
+
     let mut got1 = vec![0_u8; GOLDEN_WIRE_1.len()];
     egress1
         .read_exact(&mut got1)
         .expect("read golden frame from live instance 1");
     assert_eq!(got1.as_slice(), GOLDEN_WIRE_1);
 
-    // 3. Terminate #1 abruptly with SIGTERM (leaving stale socket + stale ready file).
+    ingress1
+        .shutdown(Shutdown::Write)
+        .expect("shutdown ingress 1");
+    drop(ingress1);
+
+    let mut trailing = Vec::new();
+    egress1
+        .read_to_end(&mut trailing)
+        .expect("egress 1 clean EOF");
+    assert!(trailing.is_empty());
+
+    let out1 = child1
+        .wait_with_timeout(CHILD_WAIT_TIMEOUT)
+        .expect("child 1 exited");
+    assert!(
+        out1.status.success(),
+        "instance 1 exited with {}: {}",
+        out1.status,
+        out1.stderr
+    );
+    assert!(
+        out1.stderr.contains("read=1") && out1.stderr.contains("forwarded=1"),
+        "expected read=1 forwarded=1 telemetry, got: {}",
+        out1.stderr
+    );
+    assert!(!ingress_sock.exists());
+    assert!(!ready_file.exists());
+}
+
+#[test]
+fn ipc_stale_socket_after_sigterm_fails_closed_until_launcher_cleans_up() {
+    let tmp = TempDirGuard::new("sigterm-fail-closed").expect("temp dir");
+    let ingress_sock = tmp.path().join("ingress.sock");
+    let egress_sock = tmp.path().join("egress.sock");
+    let ready_file = tmp.path().join("streamer.ready");
+
+    let receiver_listener = UnixListener::bind(&egress_sock).expect("bind receiver egress socket");
+
+    // 1. Start instance #1 and terminate it abruptly with SIGTERM, leaving a stale
+    //    ingress socket and ready file behind.
+    let mut child1 = spawn_streamer(
+        &ingress_sock,
+        &egress_sock,
+        &ready_file,
+        GOLDEN_SOURCE_KEY,
+        GOLDEN_ENCODING_ID,
+        4096,
+    )
+    .expect("spawn child 1");
+    let pid1 = child1.id().expect("child 1 pid");
+    await_ready_pid(
+        &ready_file,
+        child1.child_mut().expect("child 1 ref"),
+        pid1,
+        IO_TIMEOUT,
+    )
+    .expect("child 1 ready");
+    let egress1 = accept_with_timeout(&receiver_listener, IO_TIMEOUT).expect("accept egress 1");
+
     let term_status = Command::new("kill")
         .arg("-TERM")
         .arg(pid1.to_string())
@@ -776,17 +852,51 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
     let _out1 = child1
         .wait_with_timeout(CHILD_WAIT_TIMEOUT)
         .expect("child 1 reaped");
-    drop(ingress1);
     drop(egress1);
 
     assert!(
         ingress_sock.exists() && ready_file.exists(),
-        "abrupt SIGTERM under forbid(unsafe_code) leaves stale socket and ready file for recovery"
+        "abrupt SIGTERM under forbid(unsafe_code) leaves stale socket and ready file"
     );
 
-    // 4. Restart #3 on the EXACT SAME paths: must detect stale ECONNREFUSED socket,
-    //    remove stale ready file & socket, bind cleanly, publish pid3, forward golden frame,
-    //    and clean up both files on normal exit.
+    // 2. Restarting without launcher cleanup must fail closed on AddrInUse without
+    //    connecting to or unlinking the stale socket or overwriting the ready file.
+    let child2 = spawn_streamer(
+        &ingress_sock,
+        &egress_sock,
+        &ready_file,
+        GOLDEN_SOURCE_KEY,
+        GOLDEN_ENCODING_ID,
+        4096,
+    )
+    .expect("spawn child 2");
+    let out2 = child2
+        .wait_with_timeout(CHILD_WAIT_TIMEOUT)
+        .expect("child 2 exited");
+    assert!(
+        !out2.status.success(),
+        "restart on uncleaned stale socket must fail closed"
+    );
+    assert!(
+        out2.stderr.contains("Address already in use"),
+        "expected Address already in use, got: {}",
+        out2.stderr
+    );
+    assert!(
+        ingress_sock.exists(),
+        "stale socket must not be auto-unlinked"
+    );
+    let stale_ready = fs::read_to_string(&ready_file).expect("stale ready file preserved");
+    assert!(
+        stale_ready.contains(&format!("pid={pid1}")),
+        "stale ready file must remain untouched, got: {stale_ready:?}"
+    );
+
+    // 3. Once the launcher removes the stale socket and ready file, a fresh instance
+    //    binds, forwards GOLDEN_WIRE_2, and cleans up on normal exit.
+    fs::remove_file(&ingress_sock).expect("launcher removes stale ingress socket");
+    fs::remove_file(&ready_file).expect("launcher removes stale ready file");
+
     let mut child3 = spawn_streamer(
         &ingress_sock,
         &egress_sock,
@@ -810,16 +920,16 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
     let mut ingress3 = connect_with_timeouts(&ingress_sock, IO_TIMEOUT).expect("connect 3");
     ingress3
         .write_all(GOLDEN_WIRE_2)
-        .expect("write golden frame 2 after recovery");
+        .expect("write golden frame 2 after launcher cleanup");
     ingress3
         .shutdown(Shutdown::Write)
-        .expect("shutdown recovered ingress");
+        .expect("shutdown ingress 3");
     drop(ingress3);
 
     let mut got3 = Vec::new();
     egress3
         .read_to_end(&mut got3)
-        .expect("read golden frame 2 from recovered streamer");
+        .expect("read golden frame 2 after launcher cleanup");
     assert_eq!(got3.as_slice(), GOLDEN_WIRE_2);
 
     let out3 = child3
@@ -827,7 +937,7 @@ fn ipc_protects_live_listener_and_recovers_stale_socket_after_sigterm() {
         .expect("child 3 exited");
     assert!(
         out3.status.success(),
-        "recovered streamer exited with {}: {}",
+        "streamer after launcher cleanup exited with {}: {}",
         out3.status,
         out3.stderr
     );

@@ -5,10 +5,10 @@
 //! Because this crate enforces `#![forbid(unsafe_code)]` with zero external
 //! dependencies, no POSIX `SIGTERM`/`SIGINT` signal handler is installed.
 //! Owned ingress socket and ready files are removed by RAII drop guards on
-//! normal or error exit; after an abrupt `SIGTERM`/`SIGKILL`, a restart on the
-//! same paths removes a stale ready file and unlinks an `AddrInUse` ingress
-//! socket only when `UnixStream::connect` returns `ECONNREFUSED` on a Unix
-//! socket (never unlinking a live listener or non-socket file).
+//! normal or error exit. Binding `--ingress-sock` calls `UnixListener::bind`
+//! directly and fails closed on `AddrInUse` (or any bind error) without
+//! connecting to or unlinking an existing socket; stale socket cleanup after
+//! abrupt `SIGTERM`/`SIGKILL` is left to the launcher.
 
 #![forbid(unsafe_code)]
 
@@ -17,7 +17,6 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, ExitCode};
@@ -275,91 +274,6 @@ where
     Ok(Some(parsed))
 }
 
-fn remove_file_if_exists(path: &Path, label: &str) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!(
-            "failed to remove {label} '{}': {err}",
-            path.display()
-        )),
-    }
-}
-
-/// Bind `ingress_sock` while removing any stale `ready_file` before binding.
-///
-/// If `bind` returns `AddrInUse`, this probes `ingress_sock`:
-/// - Never unlinks a non-socket file or a live listening socket.
-/// - Only when `ingress_sock` is a Unix socket AND `UnixStream::connect` returns
-///   `ECONNREFUSED` (stale dead socket), removes the stale `ready_file`, unlinks
-///   the stale socket, and retries `bind` once.
-fn bind_ingress_with_stale_recovery(
-    ingress_sock: &Path,
-    ready_file: &Path,
-) -> Result<(UnixListener, FileCleanupGuard), String> {
-    // Only remove a pre-existing ready file before first bind when no ingress
-    // path already exists (avoiding clobbering a live instance's ready file).
-    let ingress_preexisted = match fs::symlink_metadata(ingress_sock) {
-        Ok(_) => true,
-        Err(err) if err.kind() == ErrorKind::NotFound => false,
-        Err(err) => {
-            return Err(format!(
-                "failed to inspect ingress socket path '{}': {err}",
-                ingress_sock.display()
-            ));
-        }
-    };
-    if !ingress_preexisted {
-        remove_file_if_exists(ready_file, "stale ready file")?;
-    }
-
-    match UnixListener::bind(ingress_sock) {
-        Ok(listener) => Ok((listener, FileCleanupGuard::new(ingress_sock.to_path_buf()))),
-        Err(bind_err) if bind_err.kind() == ErrorKind::AddrInUse => {
-            let meta = fs::symlink_metadata(ingress_sock).map_err(|err| {
-                format!(
-                    "failed to inspect existing ingress path '{}': {err}",
-                    ingress_sock.display()
-                )
-            })?;
-            if !meta.file_type().is_socket() {
-                return Err(format!(
-                    "failed to bind ingress socket '{}': path exists and is not a Unix socket",
-                    ingress_sock.display()
-                ));
-            }
-            match UnixStream::connect(ingress_sock) {
-                Ok(probe_stream) => {
-                    drop(probe_stream);
-                    Err(format!(
-                        "failed to bind ingress socket '{}': Address already in use by a live listener",
-                        ingress_sock.display()
-                    ))
-                }
-                Err(connect_err) if connect_err.kind() == ErrorKind::ConnectionRefused => {
-                    remove_file_if_exists(ready_file, "stale ready file")?;
-                    remove_file_if_exists(ingress_sock, "stale ingress socket")?;
-                    let listener = UnixListener::bind(ingress_sock).map_err(|err| {
-                        format!(
-                            "failed to bind ingress socket '{}' after stale cleanup: {err}",
-                            ingress_sock.display()
-                        )
-                    })?;
-                    Ok((listener, FileCleanupGuard::new(ingress_sock.to_path_buf())))
-                }
-                Err(connect_err) => Err(format!(
-                    "failed to bind ingress socket '{}': refusing to unlink existing socket (probe error: {connect_err})",
-                    ingress_sock.display()
-                )),
-            }
-        }
-        Err(bind_err) => Err(format!(
-            "failed to bind ingress socket '{}': {bind_err}",
-            ingress_sock.display()
-        )),
-    }
-}
-
 fn write_ready_file_atomically(
     path: &Path,
     args: &CliArgs,
@@ -432,8 +346,20 @@ fn run(args: CliArgs) -> Result<(), String> {
     })
     .map_err(|err| format!("failed to initialize streamer kernel: {err}"))?;
 
-    let (ingress_listener, _ingress_guard) =
-        bind_ingress_with_stale_recovery(&args.ingress_sock, &args.ready_file)?;
+    let ingress_listener = UnixListener::bind(&args.ingress_sock).map_err(|err| {
+        if err.kind() == ErrorKind::AddrInUse {
+            format!(
+                "failed to bind ingress socket '{}': Address already in use (failing closed without probing or unlinking; remove any stale socket in the launcher): {err}",
+                args.ingress_sock.display()
+            )
+        } else {
+            format!(
+                "failed to bind ingress socket '{}': {err}",
+                args.ingress_sock.display()
+            )
+        }
+    })?;
+    let _ingress_guard = FileCleanupGuard::new(args.ingress_sock.clone());
 
     let mut egress_stream = UnixStream::connect(&args.egress_sock).map_err(|err| {
         format!(

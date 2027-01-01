@@ -30,12 +30,12 @@ frames without wire payload or metadata decoding.
   peer receipt or end-to-end acknowledgement. Any write or flush failure retires the egress stream,
   records uncertain exposure (`ForwardReport::AckLost`), discards and releases the ordinal, prints
   summary counters to stderr, and exits non-zero.
-- **Cleanup and restart recovery:** Because `#![forbid(unsafe_code)]` with zero external crates
+- **Cleanup and fail-closed binding:** Because `#![forbid(unsafe_code)]` with zero external crates
   installs no POSIX `SIGTERM`/`SIGINT` signal handler, owned `--ingress-sock` and `--ready-file`
-  paths are removed via RAII drop guards on normal and error exit. On restart after abrupt
-  `SIGTERM`/`SIGKILL`, `--ready-file` and an `AddrInUse` `--ingress-sock` are unlinked only if the
-  existing path is a Unix socket whose `UnixStream::connect` probe returns `ECONNREFUSED` (never
-  unlinking a live listener or non-socket file). Aliased paths (`--ingress-sock`, `--egress-sock`,
+  paths are removed via RAII drop guards on normal and error exit. Binding `--ingress-sock` calls
+  `UnixListener::bind` directly and fails closed on `AddrInUse` (or any bind error) without
+  connecting to or unlinking an existing socket; stale socket cleanup after abrupt
+  `SIGTERM`/`SIGKILL` is left to the launcher. Aliased paths (`--ingress-sock`, `--egress-sock`,
   `--ready-file`) and `--max-payload > 16_777_216` are rejected before binding.
 
 ## Verification
