@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Workspace-wide Clippy policy for Edition 2024 `qm/` crates (no member shadows).
+# Compatible with Rust 1.89+ and Rust 1.100.1.
+
+avoid-breaking-exported-api = false
+pass-by-value-size-limit = 128
+too-many-arguments-threshold = 6
+max-fn-params-bools = 1
+max-struct-bools = 2
+large-error-threshold = 128
+enum-variant-size-threshold = 128
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+[[disallowed-methods]]
+path = "core::fmt::Formatter::pad"
+reason = "use plain write!(f, ...) or f.write_str(...) instead of f.pad() ceremony"
+
+[[disallowed-methods]]
+path = "std::fmt::Formatter::pad"
+reason = "use plain write!(f, ...) or f.write_str(...) instead of f.pad() ceremony"
