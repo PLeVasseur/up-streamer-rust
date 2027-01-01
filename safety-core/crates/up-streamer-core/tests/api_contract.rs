@@ -118,6 +118,9 @@ const _: fn(&mut ReverseReservation, u64) -> Result<(), ReservationError> =
 // Views borrow the container instead of copying out of it.
 const _: for<'a> fn(&'a Kernel, u32) -> Result<&'a LossCounters, RouteError> = Kernel::losses;
 const _: for<'a> fn(&'a ForwardQueue<4>, u64) -> Option<&'a OpaqueCarrier> = ForwardQueue::carrier;
+// Latch observers.
+const _: fn(&Kernel) -> bool = Kernel::unreserved_has_overflowed;
+const _: fn(&Kernel, u32) -> Result<bool, RouteError> = Kernel::has_internal_fault;
 // Checks report the cause as an `Err`.
 const _: fn(&OpaqueCarrier, Option<u64>) -> Result<(), ForwardError> = OpaqueCarrier::check_expiry;
 const _: fn(&ForwardRoute<2, 2>, &OpaqueCarrier) -> Result<(), ForwardError> =
@@ -273,7 +276,7 @@ fn capacity_is_the_callers_choice() -> Result<(), Box<dyn Error>> {
     fn at<const R: usize>() -> Result<(), Box<dyn Error>> {
         let frame = carrier(1, CarrierBody::Absent)?;
         let mut queue = ForwardQueue::<R>::new(R)?;
-        for ordinal in 0..R as u64 {
+        for ordinal in 0..u64::try_from(R)? {
             queue.park(ordinal, &frame)?;
         }
         assert_eq!(queue.len(), R);
@@ -317,16 +320,13 @@ fn assert_text<T: Display + Error>(errors: &[T]) {
     for (index, error) in errors.iter().enumerate() {
         let text = error.to_string();
         assert!(!text.is_empty());
-        assert_eq!(format!("{error:>80}"), format!("{text:>80}"));
-        assert_eq!(format!("{error:*^80}"), format!("{text:*^80}"));
-        assert_eq!(format!("{error:<54.17}"), format!("{text:<54.17}"));
         let earlier = errors.iter().take(index);
         assert!(earlier.into_iter().all(|e| e.to_string() != text));
     }
 }
 
 #[test]
-fn errors_display_distinct_padded_text() {
+fn errors_display_distinct_text() {
     assert_text(&[
         RouteConfigError::RetentionExceedsCapacity,
         RouteConfigError::SparseMonitors,

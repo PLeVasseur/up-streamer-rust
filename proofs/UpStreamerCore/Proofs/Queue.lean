@@ -13,12 +13,6 @@ an existing owner preserves this relation and the exact value returned by `carri
 of the supplied description.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -47,7 +41,7 @@ structure QueueWf (q : queue.ForwardQueue R) : Prop where
   bound : q.bound.val ≤ R.val
 
 theorem packed_entries (n : Nat) (xs : List queue.QueueEntry) : (packed n xs).filterMap id = xs := by
-  simp [packed, List.filterMap_append, List.filterMap_map, List.filterMap_replicate]
+  simp [packed, List.filterMap_append, List.filterMap_map]
 
 theorem entries_length_le (q : queue.ForwardQueue R) : (entriesOf q).length ≤ R.val :=
   le_trans (List.length_filterMap_le _ _) (by simp)
@@ -126,19 +120,12 @@ theorem position_wf (q : queue.ForwardQueue R) (hw : QueueWf q) (o : Std.U64) :
     rw [hc j hj, hje, UScalar.eq_of_val_eq heq] at this
     simp at this
 
-theorem position_total (q : queue.ForwardQueue R) (o : Std.U64) :
-    ∃ v, queue.ForwardQueue.impl.position q o = ok v := by
-  rcases position_spec q o with ⟨_, _, _, _, h⟩ | ⟨_, h⟩ <;> exact ⟨_, h⟩
-
 /-! ## Queries -/
 
 theorem ForwardQueue_len_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) :
     ∃ n, queue.ForwardQueue.impl.len q = ok n ∧ n.val = s.owners.length :=
   ⟨q.held, rfl, by rw [hw.count, ← h, ownersOf, List.length_map]⟩
-
-theorem ForwardQueue_len_total (q : queue.ForwardQueue R) :
-    ∃ n, queue.ForwardQueue.impl.len q = ok n := ⟨_, rfl⟩
 
 theorem ForwardQueue_is_empty_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) :
@@ -148,9 +135,6 @@ theorem ForwardQueue_is_empty_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (
   congr 1
   rw [Bool.eq_iff_iff, decide_eq_true_eq, List.isEmpty_iff, ← List.length_eq_zero_iff, ← hl]
   exact ⟨fun e => by rw [e]; rfl, fun e => UScalar.eq_of_val_eq (by simpa using e)⟩
-
-theorem ForwardQueue_is_empty_total (q : queue.ForwardQueue R) :
-    ∃ b, queue.ForwardQueue.impl.is_empty q = ok b := ⟨_, rfl⟩
 
 theorem ForwardQueue_contains_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) (i : Std.U64) :
@@ -163,11 +147,6 @@ theorem ForwardQueue_contains_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (
   · rw [h] at hno
     simp [hp, hno]
 
-theorem ForwardQueue_contains_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ b, queue.ForwardQueue.impl.contains q i = ok b := by
-  obtain ⟨v, h⟩ := position_total q i
-  exact ⟨_, by simp [queue.ForwardQueue.impl.contains, h]; rfl⟩
-
 theorem ForwardQueue_has_room_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (r : Route)
     (s : State) (h : ownersOf q = s.owners) (hb : q.bound.val = r.slots) (i : Std.U64) :
     queue.ForwardQueue.impl.has_room q i = ok (hasRoom r s i.val) := by
@@ -176,18 +155,9 @@ theorem ForwardQueue_has_room_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (
   rw [ForwardQueue_contains_spec q hw s h]
   cases s.owners.contains i.val <;> simp [UScalar.lt_equiv, hl, hb]
 
-theorem ForwardQueue_has_room_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ b, queue.ForwardQueue.impl.has_room q i = ok b := by
-  obtain ⟨b, h⟩ := ForwardQueue_contains_total q i
-  unfold queue.ForwardQueue.impl.has_room
-  rw [h]; cases b <;> simp
-
 theorem ForwardQueue_retention_spec (q : queue.ForwardQueue R) (r : Route)
     (hb : q.bound.val = r.slots) :
     ∃ n, queue.ForwardQueue.impl.retention q = ok n ∧ n.val = r.slots := ⟨q.bound, rfl, hb⟩
-
-theorem ForwardQueue_retention_total (q : queue.ForwardQueue R) :
-    ∃ n, queue.ForwardQueue.impl.retention q = ok n := ⟨_, rfl⟩
 
 /-- The entry held by `i`. -/
 def heldBy (q : queue.ForwardQueue R) (i : Std.U64) : Option queue.QueueEntry :=
@@ -246,37 +216,15 @@ theorem entry_eq (q : queue.ForwardQueue R) (hw : QueueWf q) (i : Std.U64) :
       exact hno (by rw [← of_decide_eq_true hx]; exact List.mem_map_of_mem he)
     simp [hp, this]
 
-theorem entry_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ v, queue.ForwardQueue.impl.entry q i = ok v := by
-  obtain ⟨v, h⟩ := position_total q i
-  unfold queue.ForwardQueue.impl.entry
-  rw [h]
-  rcases v with _ | j
-  · simp
-  · simp only [bind_ok, lift, slice_get]
-    rcases q.entries.val[j.val]? with _ | _ | e <;> simp
-
 theorem ForwardQueue_stage_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (i : Std.U64) :
     queue.ForwardQueue.impl.stage q i = ok ((heldBy q i).map (·.stage)) := by
   unfold queue.ForwardQueue.impl.stage
   rw [entry_eq q hw]; cases heldBy q i <;> simp
 
-theorem ForwardQueue_stage_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ o, queue.ForwardQueue.impl.stage q i = ok o := by
-  obtain ⟨v, h⟩ := entry_total q i
-  unfold queue.ForwardQueue.impl.stage
-  rw [h]; cases v <;> simp
-
 theorem ForwardQueue_carrier_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (i : Std.U64) :
     queue.ForwardQueue.impl.carrier q i = ok ((heldBy q i).map (·.frame)) := by
   unfold queue.ForwardQueue.impl.carrier
   rw [entry_eq q hw]; cases heldBy q i <;> simp
-
-theorem ForwardQueue_carrier_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ o, queue.ForwardQueue.impl.carrier q i = ok o := by
-  obtain ⟨v, h⟩ := entry_total q i
-  unfold queue.ForwardQueue.impl.carrier
-  rw [h]; cases v <;> simp
 
 /-! ## Construction -/
 
@@ -292,7 +240,7 @@ theorem ForwardQueue_new_spec (R n : Std.Usize) :
     obtain ⟨a, ha, hv⟩ := from_fn_const R
       (queue.ForwardQueue.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOptionQueueEntry R) () none
       (fun _ => rfl)
-    have he : a.val.filterMap id = [] := by rw [hv]; simp [List.filterMap_replicate]
+    have he : a.val.filterMap id = [] := by rw [hv]; simp
     refine ⟨.Ok ⟨a, 0#usize, n⟩, by simp only [hn, ite_false, ha, bind_ok],
       fun hle => ⟨_, rfl, he, ?_, rfl⟩,
       fun h' => absurd h' h⟩
@@ -303,9 +251,6 @@ theorem ForwardQueue_new_spec (R n : Std.Usize) :
       rw [he]; rfl
     · show ((a.val.filterMap id).map _).Nodup
       rw [he]; simp
-
-theorem ForwardQueue_new_total (R n : Std.Usize) : ∃ v, queue.ForwardQueue.impl.new R n = ok v := by
-  obtain ⟨v, h, _⟩ := ForwardQueue_new_spec R n; exact ⟨v, h⟩
 
 /-! ## Eviction candidate -/
 
@@ -377,10 +322,6 @@ theorem ForwardQueue_oldest_parked_eq (q : queue.ForwardQueue R) (hw : QueueWf q
       rw [hc j hj, hje, hx] at this; cases this
     rw [h, this]; rfl
 
-theorem ForwardQueue_oldest_parked_total (q : queue.ForwardQueue R) :
-    ∃ o, queue.ForwardQueue.impl.oldest_parked q = ok o := by
-  rcases oldest_parked_search q with ⟨_, _, _, _, _, _, h⟩ | ⟨_, h⟩ <;> exact ⟨_, h⟩
-
 /-- Every retained entry carries the stage of its spec ticket. -/
 def StagesMatch (q : queue.ForwardQueue R) (s : State) : Prop :=
   ∀ e ∈ entriesOf q, (s.pending e.ordinal.val).map (·.stage) = some (absStage e.stage)
@@ -403,7 +344,7 @@ theorem find_parked (xs : List queue.QueueEntry) (s : State)
         obtain ⟨o, st, fr⟩ := x
         cases st <;> simp_all [absStage, isParkedEntry]
     simp only [List.find?_cons, List.map_cons, List.filter_cons, key]
-    cases isParkedEntry x <;> simp [hrest] <;> rfl
+    cases isParkedEntry x <;> simp [hrest]
 
 theorem ForwardQueue_oldest_parked_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) (hs : StagesMatch q s) :
@@ -494,10 +435,6 @@ theorem close_gap_cells (q : queue.ForwardQueue R) (g : Std.Usize) :
   show (core.num.Usize.saturating_sub q1.held 1#usize).val = _
   rw [usize_saturating_sub_one, hh]
 
-theorem close_gap_total (q : queue.ForwardQueue R) (g : Std.Usize) :
-    ∃ q', queue.ForwardQueue.impl.close_gap q g = ok q' := by
-  obtain ⟨q', h, _⟩ := close_gap_cells q g; exact ⟨q', h⟩
-
 theorem packed_eraseIdx (n : Nat) (xs : List queue.QueueEntry) (g : Nat) (hg : g < xs.length)
     (hx : xs.length ≤ n) (l : List (Option queue.QueueEntry)) (hl : l.length = n)
     (hc : ∀ j < n, l[j]? = some (if j < g then ((packed n xs)[j]?).join
@@ -560,8 +497,7 @@ theorem filter_ordinals (xs : List queue.QueueEntry) (i : Std.U64) :
   | cons x xs ih =>
     simp only [List.filter_cons, List.map_cons]
     by_cases hx : x.ordinal = i
-    · have : (x.ordinal.val != i.val) = false := by simp [hx]
-      simp [hx, this, ih]
+    · simp [hx, ih]
     · have : (x.ordinal.val != i.val) = true := by
         simpa using fun e => hx (UScalar.eq_of_val_eq e)
       simp [hx, this, ih]
@@ -749,29 +685,6 @@ theorem ForwardQueue_park_refines (key : Uri → Std.U64) (r : Route) (q : queue
     rw [ForwardQueue_carrier_spec q' hw', ForwardQueue_carrier_spec q hw, held]
     simp [parkFrame, hprev]
 
-theorem ForwardQueue_park_total (q : queue.ForwardQueue R) (i : Std.U64)
-    (c : carrier.OpaqueCarrier) : ∃ v, queue.ForwardQueue.impl.park q i c = ok v := by
-  have hput : ∀ (q1 : queue.ForwardQueue R) o fr,
-      ∃ v, queue.ForwardQueue.impl.append_parked q1 o fr = ok v := by
-    intro q1 o fr
-    unfold queue.ForwardQueue.impl.append_parked
-    by_cases h : q1.held.val < q1.entries.val.length
-    · obtain ⟨b, hb, _⟩ := slice_get_mut q1.entries q1.held h
-      simp [lift, Array.to_slice_mut, hb]
-    · obtain ⟨b, hb⟩ := slice_get_mut_none q1.entries q1.held h
-      simp [lift, Array.to_slice_mut, hb]
-  unfold queue.ForwardQueue.impl.park
-  rcases position_spec q i with ⟨g, _, _, _, hp⟩ | ⟨_, hp⟩
-  · obtain ⟨q1, hc⟩ := close_gap_total q g
-    simp only [hp, bind_ok, queue.ForwardQueue.impl.repark, entry_at_eq, hc]
-    cases q.entries.val[g.val]?.join with
-    | none => exact ⟨_, rfl⟩
-    | some e => exact hput q1 e.ordinal e.frame
-  · simp only [hp, bind_ok]
-    split
-    · exact ⟨_, rfl⟩
-    · exact hput q i c
-
 theorem ForwardQueue_remove_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) (i : Std.U64) :
     ∃ res q', queue.ForwardQueue.impl.remove q i = ok (res, q') ∧
@@ -793,13 +706,6 @@ theorem ForwardQueue_remove_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s 
     intro e he
     have : e.ordinal ≠ i := fun hx => hno (by rw [← h, ← hx]; exact List.mem_map_of_mem he)
     simpa using this
-
-theorem ForwardQueue_remove_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ v, queue.ForwardQueue.impl.remove q i = ok v := by
-  unfold queue.ForwardQueue.impl.remove
-  rcases position_spec q i with ⟨g, _, _, _, hp⟩ | ⟨_, hp⟩
-  · obtain ⟨q1, hc⟩ := close_gap_total q g; simp [hp, hc]
-  · simp [hp]
 
 theorem ForwardQueue_mark_invoked_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) (i : Std.U64) :
@@ -853,14 +759,5 @@ theorem ForwardQueue_mark_invoked_spec (q : queue.ForwardQueue R) (hw : QueueWf 
   · rw [h] at hno
     exact ⟨.Err .NotRetained, q, by simp [hp], fun hx => absurd (by simpa using hx) hno,
       fun _ => ⟨rfl, rfl⟩⟩
-
-theorem ForwardQueue_mark_invoked_total (q : queue.ForwardQueue R) (i : Std.U64) :
-    ∃ v, queue.ForwardQueue.impl.mark_invoked q i = ok v := by
-  unfold queue.ForwardQueue.impl.mark_invoked
-  rcases position_spec q i with ⟨g, hg, _, _, hp⟩ | ⟨_, hp⟩
-  · obtain ⟨back, hgm, _⟩ := slice_get_mut q.entries g (by simpa using hg)
-    rcases he : q.entries.val[g.val]'(by simpa using hg) with _ | e <;>
-      simp [hp, lift, Array.to_slice_mut, hgm, he]
-  · simp [hp]
 
 end UpStreamerCoreProofs

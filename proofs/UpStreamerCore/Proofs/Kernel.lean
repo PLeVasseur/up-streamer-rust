@@ -11,12 +11,6 @@ relation to the spec's next `Streamer`: `ingest` to `Streamer.ingest`, and each 
 route identity to the same operation on that one route (`onRoute`), for any number of routes `N`.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -36,7 +30,7 @@ structure TableMatches (key : Uri → Std.U64) (t : routing.LaneTable N S R M E)
 structure KernelMatches (key : Uri → Std.U64) (k : routing.UStreamerKernel N S R M E)
     (st : Streamer) : Prop where
   table : TableMatches key k.table st.routes
-  unreserved : k.unreserved_total.val = min st.unreservedOrdinal 4294967295
+  unreserved : absTally k.unreserved = st.unreservedReport
 
 theorem forall₂_split {α β : Type} {P : α → β → Prop} {pre post : List α} {a : α} {ys : List β}
     (h : List.Forall₂ P (pre ++ a :: post) ys) :

@@ -242,7 +242,7 @@ pub enum RouteConfigError {
 impl core::fmt::Display for RouteConfigError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::RetentionExceedsCapacity => "retention exceeds the route's own capacity",
             Self::SparseMonitors => "a declared monitor follows an unused position",
             Self::RetentionExceedsStorage => "retention exceeds the queue storage",

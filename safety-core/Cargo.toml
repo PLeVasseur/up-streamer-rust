@@ -3,6 +3,17 @@
 members = ["crates/up-streamer-core"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+ignore_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+
 [profile.release]
 opt-level = 2
 panic = "abort"

@@ -64,44 +64,6 @@ pub enum ForwardError {
     },
 }
 
-// The longest message uses a 36-byte prefix, ": " and a 19-byte status name
-// (36 + 2 + 19 = 57 <= 64 bytes). A filter ID takes at most ten decimal digits.
-// Assemble the value before applying the caller's width, alignment and precision.
-#[cfg(not(charon))]
-struct ErrorText {
-    bytes: [u8; 64],
-    used: usize,
-}
-
-#[cfg(not(charon))]
-impl core::fmt::Write for ErrorText {
-    #[inline]
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.used.checked_add(text.len()).ok_or(core::fmt::Error)?;
-        self.bytes
-            .get_mut(self.used..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(text.as_bytes());
-        self.used = end;
-        Ok(())
-    }
-}
-
-#[cfg(not(charon))]
-#[inline]
-fn pad_error(
-    f: &mut core::fmt::Formatter<'_>,
-    args: core::fmt::Arguments<'_>,
-) -> core::fmt::Result {
-    let mut text = ErrorText {
-        bytes: [0; 64],
-        used: 0,
-    };
-    core::fmt::write(&mut text, args)?;
-    let bytes = text.bytes.get(..text.used).ok_or(core::fmt::Error)?;
-    f.pad(core::str::from_utf8(bytes).map_err(|_| core::fmt::Error)?)
-}
-
 #[cfg(not(charon))]
 impl core::hash::Hash for ForwardError {
     #[inline]
@@ -117,36 +79,33 @@ impl core::fmt::Display for ForwardError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let (text, status) = match self {
             Self::EncodingDenied { filter } => {
-                return pad_error(
-                    f,
-                    format_args!("encoding filter {filter} denies the representation"),
-                );
+                return write!(f, "encoding filter {filter} denies the representation");
             }
             Self::Failed { status } => ("next hop failed", status),
             Self::RetentionFull { status } => ("no retention left to retry a failure", status),
             Self::GatedFailed { status } => ("next hop failed on a closed route", status),
-            Self::Malformed => return f.pad("frame is not recognizable"),
-            Self::Expired => return f.pad("frame outlived its time to live"),
+            Self::Malformed => return f.write_str("frame is not recognizable"),
+            Self::Expired => return f.write_str("frame outlived its time to live"),
             Self::ClockUnreadable => {
-                return f.pad("clock is unreadable for a frame that can expire")
+                return f.write_str("clock is unreadable for a frame that can expire")
             }
-            Self::Gated => return f.pad("route gate is closed"),
-            Self::Unreserved => return f.pad("no route reserves the source address"),
+            Self::Gated => return f.write_str("route gate is closed"),
+            Self::Unreserved => return f.write_str("no route reserves the source address"),
             Self::LoanRejected => {
-                return f.pad("loaned payload is unsupported or not fully initialized");
+                return f.write_str("loaned payload is unsupported or not fully initialized");
             }
             Self::MetadataUnsupported => {
-                return f.pad("metadata has no sound reuse or conversion");
+                return f.write_str("metadata has no sound reuse or conversion");
             }
-            Self::PayloadTooLarge => return f.pad("payload exceeds the route limit"),
-            Self::TokenTooLong => return f.pad("token exceeds the route limit"),
+            Self::PayloadTooLarge => return f.write_str("payload exceeds the route limit"),
+            Self::TokenTooLong => return f.write_str("token exceeds the route limit"),
             Self::EnvelopeUnrepresentable => {
-                return f.pad("header does not fit the egress envelope");
+                return f.write_str("header does not fit the egress envelope");
             }
-            Self::RouteUnauthorized => return f.pad("client may not send on this route"),
-            Self::Full => return f.pad("route has no capacity or retention left"),
+            Self::RouteUnauthorized => return f.write_str("client may not send on this route"),
+            Self::Full => return f.write_str("route has no capacity or retention left"),
         };
-        pad_error(f, format_args!("{text}: {}", status.code().as_str()))
+        write!(f, "{text}: {}", status.code().as_str())
     }
 }
 
@@ -444,24 +403,24 @@ pub const fn victim_cause(
 
 /// Largest tally, `u32::MAX`. Spelled as a literal because the Aeneas
 /// `-impl-namespace` library has no model of the associated constant.
-const TALLY_MAX: u32 = 4_294_967_295;
+pub(crate) const TALLY_MAX: u32 = 4_294_967_295;
 
 /// Saturating 32-bit tally. The increment reaching `u32::MAX` is exact and
 /// the next one only latches overflow.
 #[derive(Copy, Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
-struct LossTally {
-    total: u32,
-    saturated: bool,
+pub(crate) struct LossTally {
+    pub(crate) total: u32,
+    pub(crate) saturated: bool,
 }
 
-const ZERO_TALLY: LossTally = LossTally {
+pub(crate) const ZERO_TALLY: LossTally = LossTally {
     total: 0,
     saturated: false,
 };
 
 impl LossTally {
-    fn bumped(self) -> LossTally {
+    pub(crate) fn bumped(self) -> LossTally {
         if self.total == TALLY_MAX {
             LossTally {
                 total: self.total,

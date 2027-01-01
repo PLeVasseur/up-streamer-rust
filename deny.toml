@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# Stock cargo-deny policy for `up-streamer-rust`.
+
+[graph]
+all-features = true
+
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.93
+allow = [
+  "Apache-2.0",
+]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+allow-workspace = true
+highlight = "all"
+
+[bans.build]
+executables = "deny"
+interpreted = "allow"
+include-dependencies = true
+include-archives = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/PLeVasseur/up-rust"]

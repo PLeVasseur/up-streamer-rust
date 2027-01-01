@@ -345,7 +345,8 @@ impl OpaqueCarrier {
     /// # Errors
     ///
     /// Returns [`ForwardError::Malformed`] when the header represents fewer
-    /// than five or more than twelve fields, which no recognized message does.
+    /// than five or more than twelve fields, or when `header.id` is not a
+    /// uProtocol UUIDv7 (`UUID::is_uprotocol`).
     ///
     /// # Examples
     ///
@@ -380,6 +381,8 @@ impl OpaqueCarrier {
     ///
     /// let short = CarrierHeader { fields: 4, ..header };
     /// assert_eq!(OpaqueCarrier::new(short, body, evidence), Err(ForwardError::Malformed));
+    /// let nil_id = CarrierHeader { id: UUID::NIL, ..header };
+    /// assert_eq!(OpaqueCarrier::new(nil_id, body, evidence), Err(ForwardError::Malformed));
     /// # Ok::<(), ForwardError>(())
     /// ```
     pub const fn new(
@@ -387,7 +390,10 @@ impl OpaqueCarrier {
         body: CarrierBody,
         evidence: MetadataEvidence,
     ) -> Result<OpaqueCarrier, ForwardError> {
-        if header.fields < MIN_HEADER_FIELDS || header.fields > MAX_HEADER_FIELDS {
+        if header.fields < MIN_HEADER_FIELDS
+            || header.fields > MAX_HEADER_FIELDS
+            || !header.id.is_uprotocol()
+        {
             Err(ForwardError::Malformed)
         } else {
             Ok(OpaqueCarrier {
@@ -469,6 +475,9 @@ impl OpaqueCarrier {
     pub const fn check_expiry(&self, wall: Option<u64>) -> Result<(), ForwardError> {
         if self.header.ttl_ms == 0 {
             return Ok(());
+        }
+        if !self.header.id.is_uprotocol() {
+            return Err(ForwardError::Expired);
         }
         match wall {
             None => Err(ForwardError::ClockUnreadable),
@@ -564,6 +573,68 @@ impl OpaqueCarrier {
             read_access,
             destination: egress,
             copies,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_evidence() -> MetadataEvidence {
+        MetadataEvidence {
+            reuse: MetadataReuse::Eligible,
+            raw_decoding: EgressDecoding::Exact,
+            raw_coverage: CoverageChange::Unchanged,
+            conversion: ConversionEvidence::Absent,
+            declared_change: CoverageChange::Unchanged,
+            claim: ProtectionClaim::Unclaimed,
+            layout: 0,
+        }
+    }
+
+    fn raw_header(id: UUID, ttl_ms: u32) -> CarrierHeader {
+        CarrierHeader {
+            source: 1,
+            id,
+            ttl_ms,
+            envelope: EnvelopeCheck::Valid,
+            fields: 6,
+            token_length: 0,
+        }
+    }
+
+    #[test]
+    fn non_uprotocol_uuids_fail_closed_in_new_and_check_expiry() {
+        let v4 = UUID::from_words((1000 << 16) | 0x4000, 1 << 63);
+        let bad_variant = UUID::from_words((1000 << 16) | 0x7000, 0xc000_0000_0000_0000);
+        for bad_id in [UUID::NIL, v4, bad_variant] {
+            assert!(!bad_id.is_uprotocol());
+            assert_eq!(
+                OpaqueCarrier::new(
+                    raw_header(bad_id, 50),
+                    CarrierBody::Absent,
+                    valid_evidence()
+                ),
+                Err(ForwardError::Malformed)
+            );
+            // Defense-in-depth: even if constructed directly, positive TTL fails closed.
+            let direct = OpaqueCarrier {
+                header: raw_header(bad_id, 50),
+                payload: CarrierBody::Absent,
+                evidence: valid_evidence(),
+            };
+            assert_eq!(direct.check_expiry(Some(0)), Err(ForwardError::Expired));
+            assert_eq!(direct.check_expiry(Some(1000)), Err(ForwardError::Expired));
+            assert_eq!(direct.check_expiry(None), Err(ForwardError::Expired));
+
+            let no_ttl = OpaqueCarrier {
+                header: raw_header(bad_id, 0),
+                payload: CarrierBody::Absent,
+                evidence: valid_evidence(),
+            };
+            assert_eq!(no_ttl.check_expiry(Some(1000)), Ok(()));
+            assert_eq!(no_ttl.check_expiry(None), Ok(()));
         }
     }
 }

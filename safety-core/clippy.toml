@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# Workspace-wide `#![no_std]` Clippy policy for `safety-core/` (no member shadows).
+# Compatible with Rust 1.88.0 (clippy 0.1.88) and Rust 1.100.1 (clippy 0.1.100).
+
+# Without this, Clippy skips its API-shape lints on every exported item.
+avoid-breaking-exported-api = false
+pass-by-value-size-limit = 128
+too-many-arguments-threshold = 6
+max-fn-params-bools = 1
+max-struct-bools = 2
+large-error-threshold = 128
+enum-variant-size-threshold = 128
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+[[disallowed-methods]]
+path = "core::mem::forget"
+reason = """
+leaking owned values bypasses Drop cleanup, violates linear resource \
+accounting, and breaks formal extraction semantics; consume or explicitly \
+release the handle instead"""
+
+[[disallowed-methods]]
+path = "core::hint::spin_loop"
+reason = """
+busy-wait spin loops break bounded WCET and deterministic single-threaded \
+execution in pure #![no_std] safety-core crates; return a retry/backpressure \
+status instead"""
+
+[[disallowed-methods]]
+path = "core::fmt::Formatter::pad"
+reason = """
+Formatter::pad pulls padding/alignment formatting logic into bare-metal \
+safety crates; write fixed-format output directly with Formatter::write_str \
+or write! instead"""
+
+[[disallowed-methods]]
+path = "std::fmt::Formatter::pad"
+reason = """
+Formatter::pad pulls padding/alignment formatting logic into bare-metal \
+safety crates; write fixed-format output directly with Formatter::write_str \
+or write! instead"""

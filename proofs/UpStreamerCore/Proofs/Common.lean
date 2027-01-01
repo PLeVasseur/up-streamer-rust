@@ -17,12 +17,6 @@ Every refinement theorem quantifies over all frames, routes and keys satisfying 
 relations; no theorem excludes a bad clock, a closed gate or a saturated counter.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -172,6 +166,14 @@ def acceptedOf {E : Std.Usize} (f : config.EncodingFilter E) : List Std.U16 :=
 def msbWord (u : up_core.uuid.UUID) : Std.U64 :=
   core.num.U64.from_be_bytes (Array.make 8#usize (u.bytes.val.take 8))
 
+/-- The big-endian word in the last eight bytes of an `up-core` UUID, as `UUID::lsb` reads it. -/
+def lsbWord (u : up_core.uuid.UUID) : Std.U64 :=
+  core.num.U64.from_be_bytes (Array.make 8#usize (u.bytes.val.drop 8))
+
+/-- Whether an `up-core` UUID has version 7 and RFC 9562 variant `0b10` (`UUID::is_uprotocol`). -/
+def isUProtocolModel (u : up_core.uuid.UUID) : Bool :=
+  (msbWord u).val / 4096 % 16 == 7 && (lsbWord u).val / 2 ^ 62 == 2
+
 /-! ## Carrier and route relations -/
 
 /-- Payload description relation. -/
@@ -196,6 +198,8 @@ structure CarrierMatches (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) : Prop where
   source : c.header.source = key f.source
   high : (msbWord c.header.id).val = f.id.high.toNat
+  low : (lsbWord c.header.id).val = f.id.low.toNat
+  idValid : f.id.valid = true
   ttl : c.header.ttl_ms.val = f.ttl.toNat
   envelope : isValid c.header.envelope = envelope f
   fields : c.header.fields.val = width f
@@ -215,6 +219,7 @@ structure RouteMatches {M E : Std.Usize} (key : Uri → Std.U64) (ρ : routing.F
     (r : Route) : Prop where
   id : ρ.descriptor.id.val = r.id
   source : ρ.descriptor.source = key r.source
+  concrete : r.source.concrete = true
   ingress : absLeg ρ.descriptor.path.ingress = r.ingress
   egress : absLeg ρ.descriptor.path.egress = r.egress
   access : absAccess ρ.descriptor.path.loan_access = r.nativePath
@@ -307,6 +312,12 @@ theorem uuid_msb_eq (u : up_core.uuid.UUID) : up_core.uuid.UUID.impl.msb u = ok 
     list16 u.bytes.val (by simp)
   simp [up_core.uuid.UUID.impl.msb, Array.index_usize, h, msbWord]
 
+/-- `UUID::lsb` reads the big-endian word in the last eight bytes. -/
+theorem uuid_lsb_eq (u : up_core.uuid.UUID) : up_core.uuid.UUID.impl.lsb u = ok (lsbWord u) := by
+  obtain ⟨x0, x1, x2, x3, x4, x5, x6, x7, y0, y1, y2, y3, y4, y5, y6, y7, h⟩ :=
+    list16 u.bytes.val (by simp)
+  simp [up_core.uuid.UUID.impl.lsb, Array.index_usize, h, lsbWord]
+
 /-- `UUID::timestamp_ms` is the high 48 bits of that word. -/
 theorem uuid_timestamp_ms_eq (u : up_core.uuid.UUID) :
     ∃ v, up_core.uuid.UUID.impl.timestamp_ms u = ok v ∧ v.val = (msbWord u).val / 65536 := by
@@ -317,5 +328,58 @@ theorem uuid_timestamp_ms_eq (u : up_core.uuid.UUID) :
   refine ⟨v, by simpa using hv, ?_⟩
   rw [hval, Nat.shiftRight_eq_div_pow]
   rfl
+
+/-- `UUID::version` reads bits 48..51 (`(msb / 4096) % 16`). -/
+theorem uuid_version_eq (u : up_core.uuid.UUID) :
+    ∃ v, up_core.uuid.UUID.impl.version u = ok v ∧ v.val = (msbWord u).val / 4096 % 16 := by
+  unfold up_core.uuid.UUID.impl.version
+  rw [uuid_msb_eq]
+  have h := UScalar.ShiftRight_IScalar_spec (msbWord u) 12#i32 (by simp) (by simp)
+  obtain ⟨i1, hi1, hval, _⟩ := spec_value h
+  have hand : (i1 &&& 15#u64).val = (msbWord u).val / 4096 % 16 := by
+    have hv1 : i1.val = (msbWord u).val / 4096 := by
+      rw [hval, Nat.shiftRight_eq_div_pow]; rfl
+    change (i1.bv &&& (15#u64 : Std.U64).bv).toNat = _
+    rw [BitVec.toNat_and]
+    change i1.val &&& 15 = _
+    rw [show (15 : Nat) = 2 ^ 4 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod, hv1]
+  refine ⟨UScalar.cast .U8 (i1 &&& 15#u64), by simp [hi1, lift], ?_⟩
+  have hlt : (i1 &&& 15#u64).val < 2 ^ 8 := by omega
+  change (i1 &&& 15#u64).val % 2 ^ 8 = _
+  rw [Nat.mod_eq_of_lt hlt, hand]
+
+/-- `UUID::variant` reads the top two bits of the least-significant word (`lsb / 2^62`). -/
+theorem uuid_variant_eq (u : up_core.uuid.UUID) :
+    ∃ v, up_core.uuid.UUID.impl.variant u = ok v ∧ v.val = (lsbWord u).val / 2 ^ 62 := by
+  unfold up_core.uuid.UUID.impl.variant
+  rw [uuid_lsb_eq]
+  have h := UScalar.ShiftRight_IScalar_spec (lsbWord u) 62#i32 (by simp) (by simp)
+  obtain ⟨i1, hi1, hval, _⟩ := spec_value h
+  have hv1 : i1.val = (lsbWord u).val / 2 ^ 62 := by
+    rw [hval, Nat.shiftRight_eq_div_pow]; rfl
+  have hlb := (lsbWord u).hBounds
+  simp only [UScalarTy.numBits] at hlb
+  have hlt : i1.val < 2 ^ 8 := by omega
+  refine ⟨UScalar.cast .U8 i1, by simp [hi1], ?_⟩
+  change i1.val % 2 ^ 8 = _
+  rw [Nat.mod_eq_of_lt hlt, hv1]
+
+/-- `UUID::is_uprotocol` decides version 7 and RFC 9562 variant `0b10` (`Id.valid`). -/
+theorem uuid_is_uprotocol_eq (u : up_core.uuid.UUID) :
+    up_core.uuid.UUID.impl.is_uprotocol u = ok (isUProtocolModel u) := by
+  obtain ⟨v, hv, hvv⟩ := uuid_version_eq u
+  obtain ⟨w, hw, hwv⟩ := uuid_variant_eq u
+  unfold up_core.uuid.UUID.impl.is_uprotocol isUProtocolModel
+  simp only [hv, bind_ok]
+  by_cases h7 : (msbWord u).val / 4096 % 16 = 7
+  · have hv7 : v = 7#u8 := UScalar.eq_of_val_eq (by rw [hvv, h7]; rfl)
+    simp only [hv7, ite_true, hw, bind_ok, h7, beq_self_eq_true, Bool.true_and]
+    by_cases h2 : (lsbWord u).val / 2 ^ 62 = 2
+    · have hw2 : w = 2#u8 := UScalar.eq_of_val_eq (by rw [hwv, h2]; rfl)
+      simp only [hw2, h2, beq_self_eq_true, decide_true]
+    · have hw2 : w ≠ 2#u8 := fun e => h2 (by rw [← hwv, e]; rfl)
+      simp only [hw2, decide_false, beq_eq_false_iff_ne.mpr h2]
+  · have hv7 : v ≠ 7#u8 := fun e => h7 (by rw [← hvv, e]; rfl)
+    simp only [hv7, ite_false, beq_eq_false_iff_ne.mpr h7, Bool.false_and]
 
 end UpStreamerCoreProofs

@@ -4,8 +4,8 @@
 
 use crate::carrier::{CarrierBody, CarrierLeg, CarrierPlacement, LoanAccess, OpaqueCarrier};
 use crate::config::{OverflowStrategy, RetryCodes, RouteConfigError, RouteDescriptor};
-use crate::forwarding::{victim_cause, ForwardError, LossCounters};
-use crate::queue::{ForwardQueue, QueueCapacity};
+use crate::forwarding::{victim_cause, ForwardError, LossCounters, LossTally, ZERO_TALLY};
+use crate::queue::{ForwardQueue, QueueCapacity, QueueError};
 use crate::slots::{ForwardSlot, SlotLedger, SlotTally};
 
 /// Last occurrence ordinal, `u64::MAX`. Spelled as a literal because the
@@ -88,7 +88,7 @@ pub enum RouteError {
 impl core::fmt::Display for RouteError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::UnknownRoute => "no route has this identity",
             Self::UndeclaredClosure => "the route declares no such monitor condition",
             Self::NotLive => "the ordinal is not a live occurrence of the route",
@@ -325,7 +325,7 @@ pub enum ReservationError {
 impl core::fmt::Display for ReservationError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::Occupied => "another occurrence holds the reverse reservation",
             Self::NotOwner => "the ordinal does not hold the reverse reservation",
         })
@@ -546,6 +546,7 @@ struct RouteLane<const S: usize, const R: usize, const M: usize, const E: usize>
     closure: Option<RouteClosure>,
     losses: LossCounters,
     next: u64,
+    internal_fault: bool,
 }
 
 impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S, R, M, E> {
@@ -569,6 +570,7 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
             closure: None,
             losses: LossCounters::new(filter),
             next: 0,
+            internal_fault: false,
         })
     }
 
@@ -579,13 +581,22 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
         }
     }
 
-    /// Refuse the incoming frame `ordinal`: count its cause and keep its slot
-    /// until its storage is released.
+    /// Refuse the incoming frame `ordinal`: keep its slot until its storage is
+    /// released and count its cause. If no vacant slot exists, latch an
+    /// internal fault and defer instead of returning an unbacked refusal.
     fn refuse(&mut self, ordinal: u64, cause: ForwardError) -> RouteAdmission {
-        let _counted = self.losses.record(cause);
-        let _taken = self
+        if !self
             .slots
-            .replace(ForwardSlot::Vacant, ForwardSlot::Discarded(ordinal));
+            .replace(ForwardSlot::Vacant, ForwardSlot::Discarded(ordinal))
+        {
+            self.internal_fault = true;
+            return RouteAdmission::Deferred {
+                route: self.route.id(),
+            };
+        }
+        if !self.losses.record(cause) {
+            self.internal_fault = true;
+        }
         RouteAdmission::Refused {
             route: self.route.id(),
             ordinal,
@@ -593,11 +604,16 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
         }
     }
 
-    /// Record the taken occurrence `ordinal` as live.
-    fn go_live(&mut self, ordinal: u64) {
-        let _taken = self
+    /// Record the taken occurrence `ordinal` as live, latching an internal
+    /// fault if no vacant slot is available.
+    fn go_live(&mut self, ordinal: u64) -> bool {
+        let taken = self
             .slots
             .replace(ForwardSlot::Vacant, ForwardSlot::Live(ordinal));
+        if !taken {
+            self.internal_fault = true;
+        }
+        taken
     }
 
     /// Evict the oldest runnable reservation and park the incoming frame,
@@ -616,25 +632,52 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
         };
         let cause = match self.reservations.carrier(victim) {
             Some(held) => victim_cause(held, gate, wall),
-            None => return self.refuse(ordinal, ForwardError::Full),
+            None => {
+                self.internal_fault = true;
+                return self.refuse(ordinal, ForwardError::Full);
+            }
         };
-        let _removed = self.reservations.remove(victim);
-        let _discarded = self
+        if !self
             .slots
-            .replace(ForwardSlot::Live(victim), ForwardSlot::Discarded(victim));
-        let _counted = self.losses.record(cause);
+            .replace(ForwardSlot::Live(victim), ForwardSlot::Discarded(victim))
+        {
+            self.internal_fault = true;
+            return self.refuse(ordinal, ForwardError::Full);
+        }
+        match self.reservations.remove(victim) {
+            Ok(()) => {}
+            Err(_) => {
+                self.internal_fault = true;
+                return self.refuse(ordinal, ForwardError::Full);
+            }
+        }
+        if !self.losses.record(cause) {
+            self.internal_fault = true;
+        }
         match self.reservations.park(ordinal, frame) {
             Ok(()) => {
-                self.go_live(ordinal);
-                RouteAdmission::Evicted {
-                    route: self.route.id(),
-                    ordinal,
-                    placement,
-                    victim,
-                    victim_cause: cause,
+                if self.go_live(ordinal) {
+                    RouteAdmission::Evicted {
+                        route: self.route.id(),
+                        ordinal,
+                        placement,
+                        victim,
+                        victim_cause: cause,
+                    }
+                } else {
+                    match self.reservations.remove(ordinal) {
+                        Ok(()) => {}
+                        Err(_) => self.internal_fault = true,
+                    }
+                    RouteAdmission::Deferred {
+                        route: self.route.id(),
+                    }
                 }
             }
-            Err(_) => self.refuse(ordinal, ForwardError::Full),
+            Err(_) => {
+                self.internal_fault = true;
+                self.refuse(ordinal, ForwardError::Full)
+            }
         }
     }
 
@@ -658,20 +701,29 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
             Err(cause) => return self.refuse(ordinal, cause),
         };
         if !matches!(capacity, QueueCapacity::Full) {
-            self.go_live(ordinal);
-            return RouteAdmission::Admitted {
-                route,
-                ordinal,
-                placement,
-            };
-        }
-        match self.reservations.park(ordinal, frame) {
-            Ok(()) => {
-                self.go_live(ordinal);
-                RouteAdmission::Parked {
+            if self.go_live(ordinal) {
+                return RouteAdmission::Admitted {
                     route,
                     ordinal,
                     placement,
+                };
+            }
+            return RouteAdmission::Deferred { route };
+        }
+        match self.reservations.park(ordinal, frame) {
+            Ok(()) => {
+                if self.go_live(ordinal) {
+                    RouteAdmission::Parked {
+                        route,
+                        ordinal,
+                        placement,
+                    }
+                } else {
+                    match self.reservations.remove(ordinal) {
+                        Ok(()) => {}
+                        Err(_) => self.internal_fault = true,
+                    }
+                    RouteAdmission::Deferred { route }
                 }
             }
             Err(_) => match self.route.descriptor.queue.overflow {
@@ -688,7 +740,10 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
             .slots
             .replace(ForwardSlot::Live(ordinal), ForwardSlot::Vacant)
         {
-            let _reserved = self.reservations.remove(ordinal);
+            match self.reservations.remove(ordinal) {
+                Ok(()) | Err(QueueError::NotRetained) => {}
+                Err(QueueError::Full) => self.internal_fault = true,
+            }
             Ok(())
         } else {
             Err(RouteError::NotLive)
@@ -703,8 +758,13 @@ impl<const S: usize, const R: usize, const M: usize, const E: usize> RouteLane<S
             .slots
             .replace(ForwardSlot::Live(ordinal), ForwardSlot::Discarded(ordinal))
         {
-            let _reserved = self.reservations.remove(ordinal);
-            let _counted = self.losses.record(cause);
+            match self.reservations.remove(ordinal) {
+                Ok(()) | Err(QueueError::NotRetained) => {}
+                Err(QueueError::Full) => self.internal_fault = true,
+            }
+            if !self.losses.record(cause) {
+                self.internal_fault = true;
+            }
             Ok(())
         } else {
             Err(RouteError::NotLive)
@@ -941,7 +1001,7 @@ pub struct UStreamerKernel<
     const E: usize,
 > {
     table: LaneTable<N, S, R, M, E>,
-    unreserved_total: u32,
+    unreserved: LossTally,
 }
 
 impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: usize>
@@ -951,7 +1011,7 @@ impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: us
     pub fn new(deployment: ValidatedStreamerConfig<N, S, R, M, E>) -> Self {
         UStreamerKernel {
             table: deployment.table,
-            unreserved_total: 0,
+            unreserved: ZERO_TALLY,
         }
     }
 
@@ -981,7 +1041,7 @@ impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: us
         match self.table.lane_mut(LaneKey::Source(frame.source())) {
             Some(lane) => lane.ingest(frame, capacity, wall),
             None => {
-                self.unreserved_total = self.unreserved_total.saturating_add(1);
+                self.unreserved = self.unreserved.bumped();
                 RouteAdmission::Unreserved
             }
         }
@@ -1049,7 +1109,27 @@ impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: us
     /// Saturating Streamer-wide count of unreserved carriers.
     #[must_use]
     pub const fn unreserved(&self) -> u32 {
-        self.unreserved_total
+        self.unreserved.total
+    }
+
+    /// Whether the Streamer-wide unreserved counter has overflowed, making
+    /// [`unreserved`](Self::unreserved) a lower bound.
+    #[must_use]
+    pub const fn unreserved_has_overflowed(&self) -> bool {
+        self.unreserved.saturated
+    }
+
+    /// Whether any internal slot, reservation, or loss-accounting invariant
+    /// fault has latched on `route`. Always `false` on any valid history.
+    ///
+    /// # Errors
+    ///
+    /// [`RouteError::UnknownRoute`].
+    pub fn has_internal_fault(&self, route: u32) -> Result<bool, RouteError> {
+        match self.table.lane(LaneKey::Id(route)) {
+            Some(lane) => Ok(lane.internal_fault),
+            None => Err(RouteError::UnknownRoute),
+        }
     }
 
     /// Forward slots a route holds: live carriers plus storage awaiting release.
@@ -1122,5 +1202,193 @@ impl<const N: usize, const S: usize, const R: usize, const M: usize, const E: us
             Some(lane) => Ok(lane.reservations.len()),
             None => Err(RouteError::UnknownRoute),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::carrier::{
+        CarrierHeader, ConversionEvidence, CoverageChange, EgressDecoding, EnvelopeCheck,
+        MetadataEvidence, MetadataReuse, MetadataSource, ProtectionClaim,
+    };
+    use crate::config::{PayloadPolicy, QueuePolicy, RetryPolicy, RouteLimits, RoutePath};
+    use crate::forwarding::TALLY_MAX;
+    use up_core::UUID;
+
+    fn test_frame(source: u64) -> OpaqueCarrier {
+        let header = CarrierHeader {
+            source,
+            id: UUID::from_words((1000 << 16) | 0x7000, 1 << 63),
+            ttl_ms: 0,
+            envelope: EnvelopeCheck::Valid,
+            fields: 6,
+            token_length: 0,
+        };
+        let evidence = MetadataEvidence {
+            reuse: MetadataReuse::Eligible,
+            raw_decoding: EgressDecoding::Exact,
+            raw_coverage: CoverageChange::Unchanged,
+            conversion: ConversionEvidence::Absent,
+            declared_change: CoverageChange::Unchanged,
+            claim: ProtectionClaim::Unclaimed,
+            layout: 0,
+        };
+        OpaqueCarrier::new(header, CarrierBody::Absent, evidence).expect("valid test carrier")
+    }
+
+    fn test_route(id: u32, source: u64) -> ForwardRoute<0, 0> {
+        ForwardRoute::new(RouteDescriptor {
+            id,
+            source,
+            path: RoutePath {
+                ingress: CarrierLeg::Slot,
+                egress: CarrierLeg::Slot,
+                loan_access: LoanAccess::Held,
+                output_layout: 0,
+            },
+            payload: PayloadPolicy {
+                representation: None,
+                encoding_filter: None,
+            },
+            limits: RouteLimits {
+                max_payload: 64,
+                max_token: 8,
+                envelope_fields: 12,
+            },
+            retry: RetryPolicy {
+                retries: 1,
+                transient: RetryCodes::new(),
+                eligible: RetryCodes::new(),
+            },
+            queue: QueuePolicy {
+                retention: 1,
+                capacity: 2,
+                overflow: OverflowStrategy::Oldest,
+            },
+            monitors: [],
+        })
+        .expect("valid test route")
+    }
+
+    #[test]
+    fn unreserved_counter_latches_overflow_at_u32_max() {
+        let mut kernel = UStreamerKernel::<1, 2, 1, 0, 0>::new(ValidatedStreamerConfig::new());
+        let frame = test_frame(99);
+        assert_eq!(kernel.unreserved(), 0);
+        assert!(!kernel.unreserved_has_overflowed());
+
+        kernel.unreserved = LossTally {
+            total: TALLY_MAX - 1,
+            saturated: false,
+        };
+        // Increment reaching u32::MAX is exact and does not latch overflow.
+        assert_eq!(
+            kernel.ingest(&frame, QueueCapacity::Available, None),
+            RouteAdmission::Unreserved
+        );
+        assert_eq!(kernel.unreserved(), TALLY_MAX);
+        assert!(!kernel.unreserved_has_overflowed());
+
+        // The next unreserved frame saturates at u32::MAX and latches overflow.
+        assert_eq!(
+            kernel.ingest(&frame, QueueCapacity::Available, None),
+            RouteAdmission::Unreserved
+        );
+        assert_eq!(kernel.unreserved(), TALLY_MAX);
+        assert!(kernel.unreserved_has_overflowed());
+    }
+
+    #[test]
+    fn route_lane_latches_internal_fault_instead_of_swallowing_failures() {
+        let frame = test_frame(10);
+        let mut lane = RouteLane::<2, 1, 0, 0>::new(test_route(1, 10)).expect("valid lane");
+        assert!(!lane.internal_fault);
+
+        // Foreign filter cause in refuse latches internal_fault instead of silent ignore.
+        let refused = lane.refuse(0, ForwardError::EncodingDenied { filter: 42 });
+        assert_eq!(
+            refused,
+            RouteAdmission::Refused {
+                route: 1,
+                ordinal: 0,
+                cause: ForwardError::EncodingDenied { filter: 42 },
+            }
+        );
+        assert!(lane.internal_fault);
+
+        // Fill all remaining slots so refuse and go_live see no vacant slot.
+        let mut full_lane = RouteLane::<1, 1, 0, 0>::new(
+            ForwardRoute::new(RouteDescriptor {
+                id: 2,
+                source: 20,
+                path: RoutePath {
+                    ingress: CarrierLeg::Slot,
+                    egress: CarrierLeg::Slot,
+                    loan_access: LoanAccess::Held,
+                    output_layout: 0,
+                },
+                payload: PayloadPolicy {
+                    representation: None,
+                    encoding_filter: None,
+                },
+                limits: RouteLimits {
+                    max_payload: 64,
+                    max_token: 8,
+                    envelope_fields: 12,
+                },
+                retry: RetryPolicy {
+                    retries: 1,
+                    transient: RetryCodes::new(),
+                    eligible: RetryCodes::new(),
+                },
+                queue: QueuePolicy {
+                    retention: 1,
+                    capacity: 1,
+                    overflow: OverflowStrategy::Oldest,
+                },
+                monitors: [],
+            })
+            .expect("valid single-slot route"),
+        )
+        .expect("valid single-slot lane");
+        assert!(full_lane.go_live(0));
+        assert!(!full_lane.internal_fault);
+        // No vacant slot: go_live returns false and latches fault.
+        assert!(!full_lane.go_live(1));
+        assert!(full_lane.internal_fault);
+
+        // No vacant slot: refuse defers instead of returning an unbacked Refused.
+        full_lane.internal_fault = false;
+        assert_eq!(
+            full_lane.refuse(1, ForwardError::Full),
+            RouteAdmission::Deferred { route: 2 }
+        );
+        assert!(full_lane.internal_fault);
+
+        // Eviction with a parked reservation whose slot is missing latches fault
+        // and keeps the reservation intact instead of silently dropping it.
+        let mut desynced = RouteLane::<2, 1, 0, 0>::new(test_route(1, 10)).expect("valid lane");
+        desynced.reservations.park(0, &frame).expect("parks");
+        let placement = CarrierPlacement {
+            layout: 0,
+            metadata: MetadataSource::Reused,
+            rebuilt: false,
+            claim: ProtectionClaim::Unclaimed,
+            read_access: None,
+            destination: CarrierLeg::Slot,
+            copies: 0,
+        };
+        let outcome = desynced.evict(&frame, 1, placement, None);
+        assert_eq!(
+            outcome,
+            RouteAdmission::Refused {
+                route: 1,
+                ordinal: 1,
+                cause: ForwardError::Full,
+            }
+        );
+        assert!(desynced.internal_fault);
+        assert!(desynced.reservations.contains(0));
     }
 }

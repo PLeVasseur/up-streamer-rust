@@ -18,7 +18,7 @@ pub enum WatchdogError {
 impl core::fmt::Display for WatchdogError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::UnknownShare => "the pass has no share at this index",
             Self::BudgetSpent => "the share has spent its budget for this pass",
         })

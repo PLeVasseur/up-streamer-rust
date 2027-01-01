@@ -11,12 +11,6 @@ never spends more than its budget (`WatchWf`), so the spec's joint exhaustion te
 the two share tests.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -98,10 +92,6 @@ theorem WorkerWatchdog_is_exhausted_spec (rl rr : Route) (w : watchdog.WorkerWat
     · intro hx k hk
       rcases hall k hk with rfl | rfl <;> omega
 
-theorem WorkerWatchdog_is_exhausted_total (w : watchdog.WorkerWatchdog N) :
-    ∃ b, watchdog.WorkerWatchdog.impl.is_exhausted w = ok b := by
-  obtain ⟨b, h, _⟩ := is_exhausted_eq w; exact ⟨b, h⟩
-
 /-- `charge` in terms of the share it names. -/
 theorem charge_eq (w : watchdog.WorkerWatchdog N) (k : Std.Usize) :
     (k.val < N.val → spentAt w k.val < budgetAt w k.val → ∃ w',
@@ -120,13 +110,12 @@ theorem charge_eq (w : watchdog.WorkerWatchdog N) (k : Std.Usize) :
       rw [List.getElem?_eq_getElem hlen] at hx; exact Option.some.inj hx
     rw [hxe] at hg
     refine ⟨fun _ hlt => ?_, fun _ hge => ?_, fun h => absurd hk h⟩
-    · have hn : ¬ x ≥ b := by simp only [ge_iff_le, UScalar.le_equiv]; omega
-      have hn' : x.val < b.val := by omega
+    · have hn' : x.val < b.val := by omega
       have hbb := b.hBounds
       simp only [UScalarTy.numBits] at hbb
       have hs := u32_saturating_add_exact x 1#u32 (by simp; omega)
       refine ⟨{ w with spent := aset w.spent k.val (core.num.U32.saturating_add x 1#u32) },
-        by simp [lift, slice_get, hb, Array.to_slice_mut, hg, hn, hn', hbk], rfl, fun n _ => ?_⟩
+        by simp [lift, slice_get, hb, Array.to_slice_mut, hg, hn', hbk], rfl, fun n _ => ?_⟩
       simp only [spentAt, aset_val, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_set]
       by_cases he : k.val = n
       · subst he
@@ -134,13 +123,12 @@ theorem charge_eq (w : watchdog.WorkerWatchdog N) (k : Std.Usize) :
         rfl
       · have : ¬ n = k.val := fun h => he h.symm
         simp [he, this]
-    · have hn : x ≥ b := by simp only [ge_iff_le, UScalar.le_equiv]; omega
-      have hn' : b.val ≤ x.val := by omega
+    · have hn' : b.val ≤ x.val := by omega
       refine ⟨w, ?_, rfl⟩
       have hself : aset w.spent k.val x = w.spent := by
         apply (Array.eq_iff _ _).mpr
         rw [aset_val, ← hxe, List.set_getElem_self]
-      simp [lift, slice_get, hb, Array.to_slice_mut, hg, hn, hn', hbk, hself]
+      simp [lift, slice_get, hb, Array.to_slice_mut, hg, hn', hbk, hself]
   · have : w.budgets.val[k.val]? = none := List.getElem?_eq_none (by simpa using hk)
     refine ⟨fun h => absurd h hk, fun h => absurd h hk, fun _ => ?_⟩
     simp [lift, slice_get, this]
@@ -211,15 +199,6 @@ theorem WorkerWatchdog_charge_spec (rl rr : Route) (w : watchdog.WorkerWatchdog 
         · rw [ite_eq_right hx, ite_eq_left hy]; omega
         · rw [ite_eq_right hx, ite_eq_right hy]; simp only; omega
 
-theorem WorkerWatchdog_charge_total (w : watchdog.WorkerWatchdog N) (k : Std.Usize) :
-    ∃ v, watchdog.WorkerWatchdog.impl.charge w k = ok v := by
-  obtain ⟨c1, c2, c3⟩ := charge_eq w k
-  by_cases hk : k.val < N.val
-  · by_cases hlt : spentAt w k.val < budgetAt w k.val
-    · obtain ⟨w', h, _⟩ := c1 hk hlt; exact ⟨_, h⟩
-    · obtain ⟨w', h, _⟩ := c2 hk hlt; exact ⟨_, h⟩
-  · exact ⟨_, c3 hk⟩
-
 theorem spent_zero (w : watchdog.WorkerWatchdog N) (h : w.spent = Array.repeat N 0#u32) (i : Nat) :
     spentAt w i = 0 := by
   unfold spentAt
@@ -236,20 +215,11 @@ theorem WorkerWatchdog_new_spec (budgets : Array Std.U32 N) :
   · exact spent_zero _ rfl i
   · exact spent_zero _ rfl j
 
-theorem WorkerWatchdog_new_total (budgets : Array Std.U32 N) :
-    ∃ w, watchdog.WorkerWatchdog.impl.new budgets = ok w := ⟨_, rfl⟩
-
 theorem WorkerWatchdog_spent_spec (w : watchdog.WorkerWatchdog N) (i j : Std.Usize)
     (hi : i.val < N.val) (p : Pool) (h : WatchMatches w i.val j.val p) :
     ∃ n, watchdog.WorkerWatchdog.impl.spent w i = ok (some n) ∧ n.val = p.spentLeft := by
   obtain ⟨x, hx, vx⟩ := spent_get w i.val hi
   exact ⟨x, by simp [watchdog.WorkerWatchdog.impl.spent, lift, slice_get, hx], by rw [vx, h.1]⟩
-
-theorem WorkerWatchdog_spent_total (w : watchdog.WorkerWatchdog N) (i : Std.Usize) :
-    ∃ n, watchdog.WorkerWatchdog.impl.spent w i = ok n := by
-  unfold watchdog.WorkerWatchdog.impl.spent
-  simp only [lift, bind_ok, slice_get]
-  cases w.spent.val[i.val]? <;> simp
 
 /-- Rearming keeps the budgets and starts the next pass like a fresh `shared` pool. -/
 theorem WorkerWatchdog_rearm_spec (w : watchdog.WorkerWatchdog N) (a b : State) :
@@ -259,9 +229,6 @@ theorem WorkerWatchdog_rearm_spec (w : watchdog.WorkerWatchdog N) (a b : State) 
   · rw [spent_zero _ rfl]; exact Nat.zero_le _
   · exact spent_zero _ rfl i
   · exact spent_zero _ rfl j
-
-theorem WorkerWatchdog_rearm_total (w : watchdog.WorkerWatchdog N) :
-    ∃ w', watchdog.WorkerWatchdog.impl.rearm w = ok w' := ⟨_, rfl⟩
 
 theorem QueueCapacity_eq_spec (a b : queue.QueueCapacity) :
     ∃ v, queue.QueueCapacity.Insts.CoreCmpPartialEqQueueCapacity.eq a b = ok v ∧

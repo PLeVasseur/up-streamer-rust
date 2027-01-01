@@ -10,8 +10,6 @@ first cell that satisfies a predicate, `count_loop` counts the cells that do, an
 carries an invariant. `slice_get` and `slice_get_mut` give the array reads and writes.
 -/
 
-set_option linter.unusedSimpArgs false
-
 open Aeneas Aeneas.Std Result
 
 namespace UpStreamerCoreProofs
@@ -145,14 +143,6 @@ theorem slice_get_mut {α : Type} {n : Std.Usize} (a : Array α n) (i : Std.Usiz
     Slice.getElem?_Usize_eq, List.getElem?_eq_getElem h]; rfl, fun v => ?_⟩
   apply (Array.eq_iff _ _).mpr
   simp [Array.from_slice, list_set_opt_some]
-
-/-- A mutable borrow past the end yields nothing and writes nothing. -/
-theorem slice_get_mut_none {α : Type} {n : Std.Usize} (a : Array α n) (i : Std.Usize)
-    (h : ¬ i.val < a.val.length) :
-    ∃ back, core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice α) (Array.to_slice a) i =
-      ok (none, back) := by
-  exact ⟨_, by simp [core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
-    Slice.getElem?_Usize_eq, List.getElem?_eq_none (Nat.not_lt.mp h)]; rfl⟩
 
 /-- `core::array::from_fn` with a constant closure fills the array. -/
 theorem from_fn_const {α F : Type} (n : Std.Usize) (inst : core.ops.function.FnMut F Std.Usize α)

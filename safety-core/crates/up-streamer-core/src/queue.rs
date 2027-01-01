@@ -50,7 +50,7 @@ pub enum QueueError {
 impl core::fmt::Display for QueueError {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.pad(match self {
+        f.write_str(match self {
             Self::Full => "every reservation is taken",
             Self::NotRetained => "the ordinal holds no reservation",
         })

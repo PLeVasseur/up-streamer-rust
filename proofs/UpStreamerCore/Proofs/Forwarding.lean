@@ -9,12 +9,6 @@ buckets and saturating tallies agree with `failed`, `postFailure`, `victimCause`
 `bucket` and `Tally.bump`.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -71,15 +65,10 @@ theorem RetryCodes_contains_spec (rc : config.RetryCodes) (l : List UCode) (h : 
     generalize absCode c = d at e
     cases x <;> cases d <;> first | rfl | (simp [UCode.toNat] at e)⟩
 
-theorem RetryCodes_contains_total (rc : config.RetryCodes) (c : up_core.status.UCode) :
-    ∃ v, config.RetryCodes.impl.contains rc c = ok v := ⟨_, RetryCodes_contains_eq rc c⟩
-
 /-- The empty set describes the empty spec list. -/
 theorem RetryCodes_new_spec :
     ∃ rc, config.RetryCodes.impl.new = ok rc ∧ CodesMatch rc ([] : List UCode) :=
   ⟨_, rfl, fun c => holdsCode_empty c⟩
-
-theorem RetryCodes_new_total : ∃ rc, config.RetryCodes.impl.new = ok rc := ⟨_, rfl⟩
 
 /-- `including` adds exactly its code to the spec list. -/
 theorem RetryCodes_including_spec (rc : config.RetryCodes) (l : List UCode) (h : CodesMatch rc l)
@@ -90,10 +79,6 @@ theorem RetryCodes_including_spec (rc : config.RetryCodes) (l : List UCode) (h :
   congr 1
   rw [decide_eq_decide]
   exact ⟨fun e => by rw [e], fun e => absCode_inj e⟩
-
-theorem RetryCodes_including_total (rc : config.RetryCodes) (a : up_core.status.UCode) :
-    ∃ rc', config.RetryCodes.impl.including rc a = ok rc' :=
-  ⟨_, by simp [config.RetryCodes.impl.including, code_bit_eq, lift]; rfl⟩
 
 /-! ## Retry and post-failure decisions -/
 
@@ -111,7 +96,7 @@ theorem retry_disposition_eq (ρ : routing.ForwardRoute M E) (x : forwarding.Fai
   cases holdsCode ρ.descriptor.retry.transient x.status.refused_code <;>
     cases holdsCode ρ.descriptor.retry.eligible x.status.refused_code <;>
     by_cases hf : 0 < x.fuel.val <;> cases x.has_room <;>
-    simp [hf, UScalar.lt_equiv] <;> omega
+    simp [hf, UScalar.lt_equiv]
 
 theorem retry_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
     (hr : RouteMatches key ρ r) (x : forwarding.FailedSubmit) :
@@ -125,9 +110,6 @@ theorem retry_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRout
   generalize r.eligible.any (fun y => decide (y = absCode x.status.refused_code)) = e
   by_cases hf : 0 < x.fuel.val <;> cases t <;> cases e <;> cases x.has_room <;>
     simp [hf, absDisposition, absCause, absStatus]
-
-theorem retry_disposition_total (ρ : routing.ForwardRoute M E) (x : forwarding.FailedSubmit) :
-    ∃ d, forwarding.retry_disposition ρ x = ok d := ⟨_, retry_disposition_eq ρ x⟩
 
 theorem failure_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
     (hr : RouteMatches key ρ r) (f : Frame) (c : carrier.OpaqueCarrier)
@@ -148,14 +130,6 @@ theorem failure_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRo
       exact ⟨d, by simp [hd], by simp [refusalOf, isClosed, had, hfuel]⟩
   · exact ⟨.Discard e, by simp, rfl⟩
 
-theorem failure_disposition_total (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier)
-    (gate : routing.RouteGate) (wall : Option Std.U64) (x : forwarding.FailedSubmit) :
-    ∃ d, forwarding.failure_disposition ρ c gate wall x = ok d := by
-  unfold forwarding.failure_disposition
-  rw [expiry_eq]
-  obtain ⟨d, hd⟩ := retry_disposition_total ρ x
-  cases expiryModel c wall <;> cases gate <;> simp [hd]
-
 theorem victim_cause_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (s : State) (x : Nat)
     (vt : Ticket) (hp : s.pending x = some vt) (hf : vt.frame = f) (gate : routing.RouteGate)
@@ -172,12 +146,6 @@ theorem victim_cause_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     · exact ⟨.Gated, by simp, rfl⟩
   · exact ⟨e, by simp, rfl⟩
 
-theorem victim_cause_total (c : carrier.OpaqueCarrier) (gate : routing.RouteGate)
-    (wall : Option Std.U64) : ∃ e, forwarding.victim_cause c gate wall = ok e := by
-  unfold forwarding.victim_cause
-  rw [expiry_eq]
-  cases expiryModel c wall <;> cases gate <;> simp
-
 /-! ## Attempt plans and transport reports -/
 
 theorem ForwardAttempt_plan_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
@@ -192,13 +160,6 @@ theorem ForwardAttempt_plan_spec (key : Uri → Std.U64) (ρ : routing.ForwardRo
     CarrierBody_is_present_spec b f.payload hb, ← hr.egress, ← hr.id]
   generalize f.payload = p at hb ⊢
   cases ρ.descriptor.path.egress <;> cases hb <;> simp [absLeg]
-
-theorem ForwardAttempt_plan_total (ρ : routing.ForwardRoute M E) (ordinal : Std.U64) (n : Std.U32)
-    (b : carrier.CarrierBody) : ∃ a, forwarding.ForwardAttempt.impl.plan ρ ordinal n b = ok a := by
-  unfold forwarding.ForwardAttempt.impl.plan
-  simp only [routing.ForwardRoute.impl.egress, routing.ForwardRoute.impl.id, bind_ok,
-    CarrierBody_is_present_eq]
-  cases ρ.descriptor.path.egress <;> simp <;> split <;> simp
 
 /-- The status deciding a returned submit in `returned`: none for success, the failure code,
 or `unavailable` for a lost acknowledgment. -/
@@ -224,21 +185,13 @@ theorem ForwardReport_failure_status_spec (rep : forwarding.ForwardReport) (ret 
     ∃ o, forwarding.ForwardReport.impl.failure_status rep = ok o ∧
       o.map absStatus = decidingStatus ret := by
   subst h
-  cases rep <;> exact ⟨_, by simp [forwarding.ForwardReport.impl.failure_status, from_code_eq]; try rfl, rfl⟩
-
-theorem ForwardReport_failure_status_total (rep : forwarding.ForwardReport) :
-    ∃ o, forwarding.ForwardReport.impl.failure_status rep = ok o := by
-  obtain ⟨o, h, _⟩ := ForwardReport_failure_status_spec rep _ rfl; exact ⟨o, h⟩
+  cases rep <;> exact ⟨_, by simp [forwarding.ForwardReport.impl.failure_status, from_code_eq]; rfl, rfl⟩
 
 /-! ## Counter buckets -/
 
 theorem ForwardError_bucket_spec (e : forwarding.ForwardError) :
     ∃ e', forwarding.ForwardError.impl.bucket e = ok e' ∧ absCause e' = bucket (absCause e) := by
-  cases e <;> exact ⟨_, by simp [forwarding.ForwardError.impl.bucket, from_code_eq]; try rfl, rfl⟩
-
-theorem ForwardError_bucket_total (e : forwarding.ForwardError) :
-    ∃ e', forwarding.ForwardError.impl.bucket e = ok e' := by
-  obtain ⟨e', h, _⟩ := ForwardError_bucket_spec e; exact ⟨e', h⟩
+  cases e <;> exact ⟨_, by simp [forwarding.ForwardError.impl.bucket, from_code_eq]; rfl, rfl⟩
 
 /-! ## Saturating tallies and loss counters -/
 
@@ -277,9 +230,7 @@ theorem LossTally_bump_refines (t : forwarding.LossTally) :
   have hb := t.total.hBounds
   simp only [UScalarTy.numBits] at hb
   by_cases h : t.total.val = 4294967295
-  · have hc : (UInt32.ofNat t.total.val == 0xffffffff) = true := by rw [h]; rfl
-    simp only [h, ite_true, hc]
-    simp
+  · simp [h]
   · have hlt : t.total.val < 4294967295 := by omega
     have hc : (UInt32.ofNat t.total.val == 0xffffffff) = false := by
       simp only [beq_eq_false_iff_ne, ne_eq]
@@ -329,9 +280,6 @@ theorem LossCounters_covers_spec (lc : forwarding.LossCounters) (e : forwarding.
   simp only [forwarding.LossCounters.impl.covers, binds_eq, cellOf]
   cases bindsM lc f <;> rfl
 
-theorem LossCounters_covers_total (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
-    ∃ b, forwarding.LossCounters.impl.covers lc e = ok b := ⟨_, LossCounters_covers_spec lc e⟩
-
 /-- Model of `tally`: a cause outside the domain reads as the zero tally. -/
 def tallyModel (lc : forwarding.LossCounters) : forwarding.ForwardError → forwarding.LossTally
   | .Malformed => lc.malformed | .Expired => lc.expired | .ClockUnreadable => lc.clock
@@ -348,8 +296,8 @@ theorem tally_eq (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
   cases e <;> simp [forwarding.LossCounters.impl.tally, forwarding.LossCounters.impl.tally_ingress,
     forwarding.LossCounters.impl.tally_admission, forwarding.LossCounters.impl.tally_content,
     forwarding.LossCounters.impl.tally_envelope, forwarding.LossCounters.impl.tally_send,
-    tallyModel, binds_eq, global_simps] <;> try rfl
-  all_goals split <;> simp
+    tallyModel, binds_eq, global_simps]
+  split <;> simp
 
 /-- A cause outside the counters' domain reads as zero, without overflow. -/
 theorem tallyModel_outside (lc : forwarding.LossCounters) (e : forwarding.ForwardError)
@@ -390,13 +338,11 @@ theorem LossCounters_record_model (lc : forwarding.LossCounters) (e : forwarding
     simp only [forwarding.LossCounters.impl.record, forwarding.LossCounters.impl.record_ingress,
       forwarding.LossCounters.impl.record_admission, forwarding.LossCounters.impl.record_content,
       forwarding.LossCounters.impl.record_envelope, forwarding.LossCounters.impl.record_send,
-      bumped_eq, bind_ok, ite_true, ite_false, Bool.false_eq_true]
+      bumped_eq, bind_ok]
     refine ⟨_, _, rfl, rfl, rfl, ?_⟩
     intro e'
     rcases hf : lc.filter with _ | x <;> cases e' <;>
       simp [tallyModel, cellOf, bucketKey, bindsM, hf]
-    all_goals (try split_ifs)
-    all_goals simp_all
 
 /-- `record` refines the spec's `Tally.bump` on exactly the cell of `cause` (when in the domain,
 which it reports); every other cell, and every cause outside the domain, is unchanged. -/
@@ -416,10 +362,6 @@ theorem LossCounters_record_spec (lc : forwarding.LossCounters) (e : forwarding.
   · exact LossTally_bump_refines _
   · rfl
 
-theorem LossCounters_record_total (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
-    ∃ v, forwarding.LossCounters.impl.record lc e = ok v := by
-  obtain ⟨b, lc', h, _⟩ := LossCounters_record_model lc e; exact ⟨_, h⟩
-
 /-- Counter slot of each spec cause. -/
 def causeKey : Cause → Nat
   | .malformed => 0 | .expired => 1 | .clock => 2 | .gated => 3 | .unreserved => 4
@@ -434,12 +376,12 @@ theorem causeKey_bucket (c c' : Cause)
     (hfilter : ∀ a b, c = .encoding a → c' = .encoding b → a = b) :
     causeKey c = causeKey c' ↔ bucket c = bucket c' := by
   cases c <;> cases c' <;> simp [causeKey, bucket]
-  all_goals exact hfilter _ _ rfl rfl
+  exact hfilter _ _ rfl rfl
 
 /-- In the domain the cell is the bucket slot. -/
 theorem cellOf_some (lc : forwarding.LossCounters) (e : forwarding.ForwardError)
     (h : (cellOf lc e).isSome) : cellOf lc e = some (bucketKey e) := by
-  cases e <;> simp_all [cellOf, bucketKey] <;> split at h <;> simp_all
+  cases e <;> simp_all [cellOf, bucketKey]
 
 /-- Two causes in the counters' domain share a cell exactly when the spec counts them in one
 bucket. The encoding cell belongs to one filter identity, so a denial by a different filter is
@@ -462,11 +404,7 @@ theorem LossCounters_new_spec (f : Option Std.U32) :
     ∃ lc, forwarding.LossCounters.impl.new f = ok lc ∧ lc.filter = f ∧
       ∀ e, absTally (tallyModel lc e) = {} := by
   refine ⟨_, rfl, rfl, ?_⟩
-  intro e; cases e <;> simp [tallyModel, absTally, global_simps] <;> try rfl
-  all_goals (split <;> rfl)
-
-theorem LossCounters_new_total (f : Option Std.U32) :
-    ∃ lc, forwarding.LossCounters.impl.new f = ok lc := ⟨_, rfl⟩
+  intro e; cases e <;> simp [tallyModel, absTally, global_simps]
 
 theorem LossCounters_default_spec :
     ∃ lc, forwarding.LossCounters.Insts.CoreDefaultDefault.default = ok lc ∧
@@ -474,29 +412,16 @@ theorem LossCounters_default_spec :
   obtain ⟨lc, h, hf, hz⟩ := LossCounters_new_spec none
   exact ⟨lc, by simpa [forwarding.LossCounters.Insts.CoreDefaultDefault.default] using h, hf, hz⟩
 
-theorem LossCounters_default_total :
-    ∃ lc, forwarding.LossCounters.Insts.CoreDefaultDefault.default = ok lc := by
-  obtain ⟨lc, h, _⟩ := LossCounters_default_spec; exact ⟨lc, h⟩
-
 theorem LossCounters_count_spec (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
     ∃ n, forwarding.LossCounters.impl.count lc e = ok n ∧
       UInt32.ofNat n.val = (absTally (tallyModel lc e)).count := by
   exact ⟨_, by simp [forwarding.LossCounters.impl.count, tally_eq], rfl⟩
-
-theorem LossCounters_count_total (lc : forwarding.LossCounters) (e : forwarding.ForwardError) :
-    ∃ n, forwarding.LossCounters.impl.count lc e = ok n := by
-  obtain ⟨n, h, _⟩ := LossCounters_count_spec lc e; exact ⟨n, h⟩
 
 theorem LossCounters_has_overflowed_spec (lc : forwarding.LossCounters)
     (e : forwarding.ForwardError) :
     ∃ b, forwarding.LossCounters.impl.has_overflowed lc e = ok b ∧
       b = (absTally (tallyModel lc e)).overflow := by
   exact ⟨(tallyModel lc e).saturated, by simp [forwarding.LossCounters.impl.has_overflowed, tally_eq], rfl⟩
-
-theorem LossCounters_has_overflowed_total (lc : forwarding.LossCounters)
-    (e : forwarding.ForwardError) :
-    ∃ b, forwarding.LossCounters.impl.has_overflowed lc e = ok b := by
-  obtain ⟨b, h, _⟩ := LossCounters_has_overflowed_spec lc e; exact ⟨b, h⟩
 
 /-- A denial by a filter the counters are not bound to reads zero and has not overflowed, before
 and after recording any cause: another identity never inherits the encoding count or its
@@ -534,8 +459,9 @@ theorem variant_code_spec (e : forwarding.ForwardError) :
 
 theorem detail_spec (e : forwarding.ForwardError) :
     ∃ d, forwarding.ForwardError.impl.detail e = ok d ∧ d.val = detailOf e := by
-  cases e <;> exact ⟨_, by simp [forwarding.ForwardError.impl.detail,
-    forwarding.ForwardError.impl.status_detail, up_core.status.RefusalCode.impl.code, code_bit_eq]; try rfl, rfl⟩
+  cases e <;> simp [forwarding.ForwardError.impl.detail,
+    forwarding.ForwardError.impl.status_detail, up_core.status.RefusalCode.impl.code,
+    code_bit_eq, detailOf]
 
 theorem bitOf_inj {a b : up_core.status.RefusalCode}
     (h : (bitOf a.refused_code).val = (bitOf b.refused_code).val) : a = b := by

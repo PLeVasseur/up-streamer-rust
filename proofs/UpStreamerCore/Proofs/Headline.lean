@@ -10,12 +10,6 @@ import UpStreamerCore.Proofs.Kernel
 definition of the pinned spec. `UpStreamerCore.Witness` instantiates the registered A01 refinement theorems.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -102,7 +96,7 @@ theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : Rou
       obtain ⟨sl, h3, hl, ha, hh⟩ := SlotLedger_new_spec (S := S)
       obtain ⟨lc, h4, hf, hz⟩ := LossCounters_new_spec
         (ρ.descriptor.payload.encoding_filter.map (·.filter))
-      refine ⟨.Ok ⟨ρ, q, sl, none, lc, 0#u64⟩, ?_, fun h => absurd h h1, fun _ h => absurd h h2,
+      refine ⟨.Ok ⟨ρ, q, sl, none, lc, 0#u64, false⟩, ?_, fun h => absurd h h1, fun _ h => absurd h h2,
         fun _ _ => ⟨_, rfl, ?_⟩⟩
       · obtain ⟨⟨i, so, pa, ⟨rep, fl⟩, li, re, qu, mo⟩⟩ := ρ
         rcases fl with _ | fl
@@ -126,7 +120,8 @@ theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : Rou
           gate := rfl
           filter := by
             rw [hf, hr.encoding, Option.map_map, Option.map_map]; rfl
-          losses := fun e => by rw [hz e]; split <;> rfl }
+          losses := fun e => by rw [hz e]; split <;> rfl
+          noFault := rfl }
 
 /-- A deployment without routes is the spec's empty list of routes. -/
 theorem ValidatedStreamerConfig_new_refines (key : Uri → Std.U64) (N S R M E : Std.Usize) :
@@ -137,7 +132,8 @@ theorem ValidatedStreamerConfig_new_refines (key : Uri → Std.U64) (N S R M E :
     ⟨by rw [hl]; exact .nil, by simp, by simp⟩⟩
 
 theorem activateChecked_cons (r : Route) (rs : List Route) (h1 : (rs.map (·.id)).Nodup)
-    (h2 : (rs.map (·.source)).Nodup) :
+    (h2 : (rs.map (·.source)).Nodup) (hr : r.source.concrete = true)
+    (h3 : rs.all (fun x => x.source.concrete) = true) :
     (activateChecked (r :: rs)).isSome = true ↔
       r.id ∉ rs.map (·.id) ∧ r.source ∉ rs.map (·.source) := by
   unfold activateChecked activate
@@ -169,7 +165,14 @@ theorem ValidatedStreamerConfig_add_route_refines
   have hids : (rs.map (·.id)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.ids
   have hsrc : (rs.map (·.source)).Nodup := by
     simpa [List.map_map, Function.comp_def] using hm.sources
-  have hact := activateChecked_cons r rs hids hsrc
+  have hlaneOf : ∀ x ∈ rs, ∃ L ∈ lanesOf c.table, LaneMatches key L x ({} : State) := fun x hx =>
+    forall₂_mem hm.lanes (y := (x, {})) (List.mem_map_of_mem hx)
+  have hconc : rs.all (fun x => x.source.concrete) = true := by
+    rw [List.all_eq_true]
+    intro x hx
+    obtain ⟨L, _, hLx⟩ := hlaneOf x hx
+    exact hLx.route.concrete
+  have hact := activateChecked_cons r rs hids hsrc hr.concrete hconc
   have hmem : ∀ L ∈ lanesOf c.table, ∃ x ∈ rs, LaneMatches key L x ({} : State) := by
     have : ∀ (ls : List (routing.RouteLane S R M E)) (xs : List Route),
         List.Forall₂ (fun L (x : Route × State) => LaneMatches key L x.1 x.2) ls
@@ -190,8 +193,6 @@ theorem ValidatedStreamerConfig_add_route_refines
             · obtain ⟨y, hy, hp⟩ := ih xs h2 L hL
               exact ⟨y, List.mem_cons_of_mem _ hy, hp⟩
     exact this _ _ hm.lanes
-  have hlaneOf : ∀ x ∈ rs, ∃ L ∈ lanesOf c.table, LaneMatches key L x ({} : State) := fun x hx =>
-    forall₂_mem hm.lanes (y := (x, {})) (List.mem_map_of_mem hx)
   have hlanes : ∀ L, L ∈ lanesOf c.table ↔ some L ∈ c.table.lanes.val := fun L => by
     simp [lanesOf, List.mem_filterMap]
   -- a search for an identity or a source finds exactly a duplicate
@@ -318,8 +319,14 @@ theorem UStreamerKernel_new_refines (c : routing.ValidatedStreamerConfig N S R M
       KernelMatches key k st := by
   have h1 : (rs.map (·.id)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.ids
   have h2 : (rs.map (·.source)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.sources
-  exact ⟨⟨c.table, 0#u32⟩, { routes := rs.map (·, {}) }, rfl,
-    by unfold activateChecked activate; rw [ite_eq_left h2, ite_eq_left h1], ⟨hm, by simp⟩⟩
+  have h3 : rs.all (fun r => r.source.concrete) = true := by
+    rw [List.all_eq_true]
+    intro r hr
+    obtain ⟨L, _, hL⟩ := forall₂_mem hm.lanes (y := (r, {})) (List.mem_map_of_mem hr)
+    exact hL.route.concrete
+  exact ⟨⟨c.table, forwarding.ZERO_TALLY⟩, { routes := rs.map (·, {}) }, rfl,
+    by unfold activateChecked activate; rw [ite_eq_left h2, ite_eq_left h3, ite_eq_left h1],
+    ⟨hm, by simp [absTally, forwarding.ZERO_TALLY, Streamer.unreservedReport, Tally.ofOrdinal]⟩⟩
 
 /-! ## Ingest -/
 
@@ -397,7 +404,7 @@ theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (
       have hun : (Streamer.ingest st f (absCapacity cap) (wall.map (·.val)) who rev).unreservedOrdinal =
           st.unreservedOrdinal := by
         unfold Streamer.ingest; rw [ite_eq_left hany, ite_eq_left hids]
-      refine ⟨⟨?_, ?_, ?_⟩, by rw [hun]; exact hm.unreserved⟩
+      refine ⟨⟨?_, ?_, ?_⟩, by unfold Streamer.unreservedReport; rw [hun]; exact hm.unreserved⟩
       · rw [h4, hroutes]; exact forall₂_join hp (.cons (hL' (hmax L hLm) who) hq)
       · have := hm.table.ids; rw [hy] at this; rw [hroutes]; simpa using this
       · have := hm.table.sources; rw [hy] at this; rw [hroutes]; simpa using this
@@ -411,20 +418,13 @@ theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (
       exact this (by rw [hLx.route.source, hsrc, he])
     have hany : ¬ st.routes.any (fun x => reserves x.1 f) = true := by
       rw [List.any_eq_true]; rintro ⟨x, hx, hr⟩; rw [hno x hx] at hr; cases hr
-    refine ⟨.Unreserved, { k with unreserved_total := core.num.U32.saturating_add k.unreserved_total 1#u32 },
-      by simp [h2, h3, lift], ?_, Or.inr ⟨hno, rfl⟩⟩
+    refine ⟨.Unreserved, { k with unreserved := bumpModel k.unreserved },
+      by simp [h2, h3, bumped_eq], ?_, Or.inr ⟨hno, rfl⟩⟩
     unfold Streamer.ingest
     rw [ite_eq_right hany]
     refine ⟨hm.table, ?_⟩
-    have ub := k.unreserved_total.hBounds
-    have hu := hm.unreserved
-    simp only [UScalarTy.numBits] at ub
-    show (core.num.U32.saturating_add k.unreserved_total 1#u32).val = min (st.unreservedOrdinal + 1) _
-    simp only [core.num.U32.saturating_add, UScalar.saturating_add, UScalar.val, BitVec.toNat_ofNat,
-      UScalar.max_def, UScalarTy.numBits] at ub hu ⊢
-    rw [Nat.mod_eq_of_lt (by omega)]
-    have : (1#u32 : Std.U32).bv.toNat = 1 := rfl
-    rw [this, hu]; omega
+    show absTally (bumpModel k.unreserved) = Tally.ofOrdinal (st.unreservedOrdinal + 1)
+    rw [LossTally_bump_refines, hm.unreserved, Streamer.unreservedReport, ordinal_bump]
 
 /-! ## Queries -/
 
@@ -461,8 +461,9 @@ theorem ValidatedStreamerConfig_route_refines (c : routing.ValidatedStreamerConf
     ∃ o, routing.ValidatedStreamerConfig.impl.route c id = ok o ∧
       ((∃ ρ, ∃ r ∈ rs, o = some ρ ∧ r.id = id.val ∧ RouteMatches key ρ r) ∨
         (o = none ∧ ∀ r ∈ rs, r.id ≠ id.val)) := by
-  have hk : KernelMatches key (⟨c.table, 0#u32⟩ : routing.UStreamerKernel N S R M E)
-      { routes := rs.map fun r => (r, ({} : State)) } := ⟨hm, by simp⟩
+  have hk : KernelMatches key (⟨c.table, forwarding.ZERO_TALLY⟩ : routing.UStreamerKernel N S R M E)
+      { routes := rs.map fun r => (r, ({} : State)) } :=
+    ⟨hm, by simp [absTally, forwarding.ZERO_TALLY, Streamer.unreservedReport, Tally.ofOrdinal]⟩
   unfold routing.ValidatedStreamerConfig.impl.route
   rcases lane_query _ _ hk id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
   · obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hx
@@ -583,9 +584,24 @@ theorem UStreamerKernel_route_for_refines (f : Frame) (c : carrier.OpaqueCarrier
 omit id in
 /-- The Streamer-wide unreserved report: a saturated count of the exact ordinal. -/
 theorem UStreamerKernel_unreserved_refines :
-    ∃ n, routing.UStreamerKernel.impl.unreserved k = ok n ∧ UInt32.ofNat n.val = st.unreserved := by
-  refine ⟨_, rfl, ?_⟩
-  unfold Streamer.unreserved Streamer.unreservedReport Tally.ofOrdinal
-  rw [hm.unreserved, Nat.min_comm]
+    ∃ n, routing.UStreamerKernel.impl.unreserved k = ok n ∧ UInt32.ofNat n.val = st.unreserved :=
+  ⟨k.unreserved.total, rfl, congrArg Tally.count hm.unreserved⟩
+
+omit id in
+/-- The Streamer-wide unreserved overflow latch matches `Streamer.unreservedReport.overflow`. -/
+theorem UStreamerKernel_unreserved_has_overflowed_refines :
+    ∃ b, routing.UStreamerKernel.impl.unreserved_has_overflowed k = ok b ∧
+      b = st.unreservedReport.overflow :=
+  ⟨k.unreserved.saturated, rfl, congrArg Tally.overflow hm.unreserved⟩
+
+/-- On any matched kernel state, no internal slot, reservation, or loss-accounting invariant
+fault is ever latched on any deployed route. -/
+theorem UStreamerKernel_has_internal_fault_refines :
+    Answers st id (fun b _ _ => b = false)
+      (routing.UStreamerKernel.impl.has_internal_fault k id) := by
+  unfold routing.UStreamerKernel.impl.has_internal_fault
+  rcases lane_query k st hm id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
+  · exact Or.inl ⟨L.internal_fault, x, hx, hid, by simp [h], hL.noFault⟩
+  · exact Or.inr ⟨hno, by simp [h]⟩
 
 end UpStreamerCoreProofs

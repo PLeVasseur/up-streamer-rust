@@ -9,12 +9,6 @@ description agree with `Payload.size`, `headerWidth`, `expiry`, `useRaw`, `metad
 `transfer` of every frame the description faithfully describes.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -56,10 +50,11 @@ def reusesModel (c : carrier.OpaqueCarrier) : Bool :=
     ((isExact c.evidence.raw_decoding && !isChanged c.evidence.raw_coverage) ||
       (!soundConversion c && isExact c.evidence.raw_decoding))
 
-/-- Model of `check_expiry`. -/
+/-- Model of `check_expiry`. Non-uProtocol UUIDs fail closed as `Expired`. -/
 def expiryModel (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
     core.result.Result Unit forwarding.ForwardError :=
   if c.header.ttl_ms.val = 0 then .Ok ()
+  else if !isUProtocolModel c.header.id then .Err .Expired
   else match wall with
     | none => .Err .ClockUnreadable
     | some now =>
@@ -90,9 +85,6 @@ theorem CarrierBody_size_spec (b : carrier.CarrierBody) (p : Payload) (h : BodyM
   | serialized e l bs hl => exact ⟨l, rfl, by simp [Payload.size, hl]⟩
   | loaned n x i s => exact ⟨x, rfl, rfl⟩
 
-theorem CarrierBody_size_total (b : carrier.CarrierBody) :
-    ∃ n, carrier.CarrierBody.impl.size b = ok n := ⟨_, CarrierBody_size_eq b⟩
-
 theorem CarrierBody_is_present_eq (b : carrier.CarrierBody) :
     carrier.CarrierBody.impl.is_present b = ok (presentModel b) := by
   cases b <;> simp [carrier.CarrierBody.impl.is_present, presentModel]
@@ -102,55 +94,52 @@ theorem CarrierBody_is_present_spec (b : carrier.CarrierBody) (p : Payload) (h :
   rw [CarrierBody_is_present_eq]
   cases h <;> rfl
 
-theorem CarrierBody_is_present_total (b : carrier.CarrierBody) :
-    ∃ v, carrier.CarrierBody.impl.is_present b = ok v := ⟨_, CarrierBody_is_present_eq b⟩
-
 /-! ## Construction and accessors -/
 
 theorem OpaqueCarrier_new_eq (h : carrier.CarrierHeader) (b : carrier.CarrierBody)
     (e : carrier.MetadataEvidence) :
     carrier.OpaqueCarrier.impl.new h b e =
-      ok (if 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 then .Ok ⟨h, b, e⟩ else .Err .Malformed) := by
+      ok (if 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 ∧ isUProtocolModel h.id = true
+          then .Ok ⟨h, b, e⟩ else .Err .Malformed) := by
   unfold carrier.OpaqueCarrier.impl.new
-  simp only [global_simps]
+  simp only [global_simps, uuid_is_uprotocol_eq, bind_ok]
   by_cases h1 : h.fields.val < 5
-  · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12) := by omega
+  · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12 ∧ isUProtocolModel h.id = true) := by omega
     simp [UScalar.lt_equiv, h1, this]
   · by_cases h2 : 12 < h.fields.val
-    · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12) := by omega
+    · have : ¬ (5 ≤ h.fields.val ∧ h.fields.val ≤ 12 ∧ isUProtocolModel h.id = true) := by omega
       simp [UScalar.lt_equiv, h1, h2, this]
-    · have : 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 := by omega
-      simp [UScalar.lt_equiv, h1, h2, this]
+    · cases hu : isUProtocolModel h.id
+      · simp [UScalar.lt_equiv, h1, h2]
+      · have : 5 ≤ h.fields.val ∧ h.fields.val ≤ 12 := by omega
+        simp [UScalar.lt_equiv, h1, h2, this]
 
-/-- Every faithful description of a spec frame is accepted unchanged (spec widths lie in
-`5..12`); `OpaqueCarrier_new_eq` shows only other widths are refused as `malformed`. -/
+/-- For a frame's field width (always in `5..12`), `OpaqueCarrier::new` accepts the header
+iff its UUID satisfies `Id.valid` (version 7, RFC 9562 variant), refusing all others as
+`Malformed`. -/
 theorem OpaqueCarrier_new_spec (f : Frame)
     (h : carrier.CarrierHeader) (b : carrier.CarrierBody) (e : carrier.MetadataEvidence)
-    (hw : h.fields.val = width f) :
-    carrier.OpaqueCarrier.impl.new h b e = ok (.Ok ⟨h, b, e⟩) := by
-  have := width_bounds f
-  rw [OpaqueCarrier_new_eq]
-  simp [hw, this.1, this.2]
-
-theorem OpaqueCarrier_new_total (h : carrier.CarrierHeader) (b : carrier.CarrierBody)
-    (e : carrier.MetadataEvidence) : ∃ v, carrier.OpaqueCarrier.impl.new h b e = ok v :=
-  ⟨_, OpaqueCarrier_new_eq h b e⟩
+    (hw : h.fields.val = width f)
+    (hhi : (msbWord h.id).val = f.id.high.toNat)
+    (hlo : (lsbWord h.id).val = f.id.low.toNat) :
+    carrier.OpaqueCarrier.impl.new h b e =
+      ok (if f.id.valid then .Ok ⟨h, b, e⟩ else .Err .Malformed) := by
+  have hb := width_bounds f
+  have hid : isUProtocolModel h.id = f.id.valid := by
+    unfold isUProtocolModel Id.valid
+    rw [hhi, hlo]
+  rw [OpaqueCarrier_new_eq, hid]
+  cases f.id.valid <;> simp [hw, hb.1, hb.2]
 
 theorem OpaqueCarrier_source_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
     carrier.OpaqueCarrier.impl.source c = ok (key f.source) := by
   simp [carrier.OpaqueCarrier.impl.source, hc.source]
 
-theorem OpaqueCarrier_source_total (c : carrier.OpaqueCarrier) :
-    ∃ v, carrier.OpaqueCarrier.impl.source c = ok v := ⟨_, rfl⟩
-
 theorem OpaqueCarrier_body_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
     ∃ b, carrier.OpaqueCarrier.impl.body c = ok b ∧ BodyMatches b f.payload :=
   ⟨c.payload, rfl, hc.body⟩
-
-theorem OpaqueCarrier_body_total (c : carrier.OpaqueCarrier) :
-    ∃ v, carrier.OpaqueCarrier.impl.body c = ok v := ⟨_, rfl⟩
 
 theorem created_ms_eq (c : carrier.OpaqueCarrier) :
     ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = (msbWord c.header.id).val / 65536 :=
@@ -161,10 +150,6 @@ theorem OpaqueCarrier_created_ms_spec (key : Uri → Std.U64) (r : Route) (f : F
     ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v ∧ v.val = f.id.created := by
   obtain ⟨v, hv, hval⟩ := created_ms_eq c
   exact ⟨v, hv, by rw [hval, hc.high]; rfl⟩
-
-theorem OpaqueCarrier_created_ms_total (c : carrier.OpaqueCarrier) :
-    ∃ v, carrier.OpaqueCarrier.impl.created_ms c = ok v := by
-  obtain ⟨v, hv, _⟩ := created_ms_eq c; exact ⟨v, hv⟩
 
 theorem OpaqueCarrier_header_width_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) :
@@ -183,11 +168,6 @@ theorem OpaqueCarrier_header_width_spec (key : Uri → Std.U64) (r : Route) (f :
     rw [u8_saturating_add_exact _ _ (by simp; omega)]
     simp [hf]
 
-theorem OpaqueCarrier_header_width_total (c : carrier.OpaqueCarrier) :
-    ∃ w, carrier.OpaqueCarrier.impl.header_width c = ok w := by
-  unfold carrier.OpaqueCarrier.impl.header_width
-  cases c.payload <;> exact ⟨_, rfl⟩
-
 /-! ## Expiry -/
 
 theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
@@ -198,24 +178,41 @@ theorem expiry_eq (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
   · have : c.header.ttl_ms = 0#u32 := UScalar.eq_of_val_eq (by simpa using h0)
     simp [this]
   · have hne : c.header.ttl_ms ≠ 0#u32 := fun h => h0 (by simp [h])
-    cases wall with
-    | none => simp [hne, h0]
-    | some now =>
-      have hcast : (UScalar.cast UScalarTy.U64 c.header.ttl_ms).val = c.header.ttl_ms.val :=
-        UScalar.cast_val_mod_pow_greater_numBits_eq _ _ (by simp [UScalarTy.numBits])
-      have hhi := (msbWord c.header.id).hBounds
-      have htt := c.header.ttl_ms.hBounds
-      have hsum := u64_saturating_add_exact v (UScalar.cast UScalarTy.U64 c.header.ttl_ms)
-        (by rw [hval, hcast]; simp only [UScalarTy.numBits] at hhi htt ⊢; omega)
-      rw [hval, hcast] at hsum
-      simp only [hne, ite_false, h0, hv, lift, bind_ok, gt_iff_lt, UScalar.lt_equiv, hsum]
-      split <;> rfl
+    simp only [hne, ite_false, h0, uuid_is_uprotocol_eq, bind_ok]
+    cases hu : isUProtocolModel c.header.id
+    · simp
+    · simp only [ite_true, Bool.not_true, Bool.false_eq_true, ite_false]
+      cases wall with
+      | none => rfl
+      | some now =>
+        have hcast : (UScalar.cast UScalarTy.U64 c.header.ttl_ms).val = c.header.ttl_ms.val :=
+          UScalar.cast_val_mod_pow_greater_numBits_eq _ _ (by simp [UScalarTy.numBits])
+        have hhi := (msbWord c.header.id).hBounds
+        have htt := c.header.ttl_ms.hBounds
+        have hsum := u64_saturating_add_exact v (UScalar.cast UScalarTy.U64 c.header.ttl_ms)
+          (by rw [hval, hcast]; simp only [UScalarTy.numBits] at hhi htt ⊢; omega)
+        rw [hval, hcast] at hsum
+        simp only [hv, lift, bind_ok, gt_iff_lt, UScalar.lt_equiv, hsum]
+        split <;> rfl
+
+/-- Defense-in-depth fail-closed guarantee: any non-uProtocol UUID with positive TTL is
+rejected as `Expired` regardless of the wall-clock sample. -/
+theorem OpaqueCarrier_check_expiry_non_uprotocol_refused (c : carrier.OpaqueCarrier)
+    (httl : c.header.ttl_ms.val ≠ 0) (hbad : isUProtocolModel c.header.id = false)
+    (wall : Option Std.U64) :
+    carrier.OpaqueCarrier.impl.check_expiry c wall = ok (.Err .Expired) := by
+  rw [expiry_eq]
+  simp [expiryModel, httl, hbad]
 
 theorem expiry_refines (key : Uri → Std.U64) (r : Route) (f : Frame) (c : carrier.OpaqueCarrier)
     (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
     refusalOf (expiryModel c wall) = expiry f (wall.map (·.val)) := by
   have httl := hc.ttl
   have hhigh := hc.high
+  have hvalid : isUProtocolModel c.header.id = true := by
+    unfold isUProtocolModel
+    rw [hc.high, hc.low]
+    exact hc.idValid
   unfold expiryModel expiry
   have hz : (f.ttl == 0) = decide (c.header.ttl_ms.val = 0) := by
     rw [httl]
@@ -225,20 +222,18 @@ theorem expiry_refines (key : Uri → Std.U64) (r : Route) (f : Frame) (c : carr
   by_cases h0 : c.header.ttl_ms.val = 0
   · simp [h0, refusalOf]
   · cases wall with
-    | none => simp [h0, refusalOf, absCause]
+    | none => simp [h0, hvalid, refusalOf, absCause]
     | some now =>
-      simp only [h0, decide_false, Bool.false_eq_true, ite_false, Option.map_some, Id.created, hhigh, httl]
-      have h1 : ¬ f.ttl.toNat = 0 := httl ▸ h0
+      have h1 : f.ttl.toNat ≠ 0 := httl ▸ h0
+      simp only [hvalid, Bool.not_true, Bool.false_eq_true, ite_false,
+        Option.map_some, Id.created, hhigh, httl, h1]
       by_cases hlt : f.id.high.toNat / 65536 + f.ttl.toNat < now.val <;>
-        simp [refusalOf, absCause, hlt, h1]
+        simp [refusalOf, absCause, hlt]
 
 theorem OpaqueCarrier_check_expiry_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (wall : Option Std.U64) :
     ∃ o, carrier.OpaqueCarrier.impl.check_expiry c wall = ok o ∧ refusalOf o = expiry f (wall.map (·.val)) :=
   ⟨_, expiry_eq c wall, expiry_refines key r f c hc wall⟩
-
-theorem OpaqueCarrier_check_expiry_total (c : carrier.OpaqueCarrier) (wall : Option Std.U64) :
-    ∃ o, carrier.OpaqueCarrier.impl.check_expiry c wall = ok o := ⟨_, expiry_eq c wall⟩
 
 /-! ## Header accessors used by admission -/
 
@@ -266,8 +261,7 @@ theorem reuses_metadata_eq (c : carrier.OpaqueCarrier) :
   obtain ⟨h, b, ⟨reuse, raw, cov, conv, decl, claim, lay⟩⟩ := c
   unfold carrier.OpaqueCarrier.impl.reuses_metadata reusesModel
   cases reuse <;> cases raw <;> cases cov <;>
-    simp [has_sound_conversion_eq, soundConversion, isEligible, isExact, isChanged] <;>
-    (rcases conv with _ | ⟨d, _⟩ <;> try cases d) <;> rfl
+    simp [has_sound_conversion_eq, soundConversion, isEligible, isExact, isChanged]
 
 theorem metadata_supported_eq (c : carrier.OpaqueCarrier) :
     carrier.OpaqueCarrier.impl.metadata_supported c = ok (reusesModel c || soundConversion c) := by

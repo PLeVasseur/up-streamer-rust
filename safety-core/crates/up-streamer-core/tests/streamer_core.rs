@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(test)]
-// A reference fixture that fails to build is a broken test, not a case to report.
-#![allow(clippy::unreachable)]
 
 //! Admission precedence, placement, retention, eviction, retry and accounting.
 
@@ -30,7 +28,7 @@ const CREATED_1000: u64 = 1000 << 16 | 0x7000;
 fn refused(code: UCode) -> RefusalCode {
     match RefusalCode::from_code(code) {
         Some(status) => status,
-        None => unreachable!("not a success code"),
+        None => panic!("not a success code"),
     }
 }
 
@@ -83,7 +81,7 @@ fn serialized(length: u64) -> CarrierBody {
 fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
     match OpaqueCarrier::new(header(source, ttl_ms), body, evidence()) {
         Ok(carrier) => carrier,
-        Err(_) => unreachable!("reference carrier"),
+        Err(_) => panic!("reference carrier"),
     }
 }
 
@@ -124,7 +122,7 @@ fn descriptor(id: u32, source: u64) -> Descriptor {
 fn route(descriptor: Descriptor) -> Route {
     match ForwardRoute::new(descriptor) {
         Ok(route) => route,
-        Err(_) => unreachable!("reference route"),
+        Err(_) => panic!("reference route"),
     }
 }
 
@@ -139,7 +137,7 @@ fn deploy<const L: usize>(routes: [Descriptor; L]) -> Result<Config, RouteConfig
 fn kernel<const L: usize>(routes: [Descriptor; L]) -> Kernel {
     match deploy(routes) {
         Ok(config) => Kernel::new(config),
-        Err(_) => unreachable!("reference deployment"),
+        Err(_) => panic!("reference deployment"),
     }
 }
 
@@ -149,12 +147,30 @@ fn carrier_rejects_unrecognizable_headers() {
     short.fields = 4;
     let mut long = header(1, 0);
     long.fields = 13;
+    let mut nil_id = header(1, 50);
+    nil_id.id = UUID::NIL;
+    let mut v4_id = header(1, 50);
+    v4_id.id = UUID::from_words((1000 << 16) | 0x4000, 1 << 63);
+    let mut bad_variant = header(1, 50);
+    bad_variant.id = UUID::from_words(CREATED_1000, 0xc000_0000_0000_0000);
     assert!(
         OpaqueCarrier::new(short, CarrierBody::Absent, evidence()).err()
             == Some(ForwardError::Malformed)
     );
     assert!(
         OpaqueCarrier::new(long, CarrierBody::Absent, evidence()).err()
+            == Some(ForwardError::Malformed)
+    );
+    assert!(
+        OpaqueCarrier::new(nil_id, CarrierBody::Absent, evidence()).err()
+            == Some(ForwardError::Malformed)
+    );
+    assert!(
+        OpaqueCarrier::new(v4_id, CarrierBody::Absent, evidence()).err()
+            == Some(ForwardError::Malformed)
+    );
+    assert!(
+        OpaqueCarrier::new(bad_variant, CarrierBody::Absent, evidence()).err()
             == Some(ForwardError::Malformed)
     );
     let c = carrier(5, 0, serialized(3));
@@ -276,14 +292,14 @@ fn limits_follow_the_fixed_order() {
     h.envelope = EnvelopeCheck::Invalid;
     let bad = match OpaqueCarrier::new(h, CarrierBody::Absent, evidence()) {
         Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
+        Err(_) => panic!("well-sized header"),
     };
     assert!(r.check_limits(&bad) == Err(ForwardError::EnvelopeUnrepresentable));
     let mut m = evidence();
     m.raw_decoding = EgressDecoding::Mismatch;
     let unsupported = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
         Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
+        Err(_) => panic!("well-sized header"),
     };
     assert!(r.check_limits(&unsupported) == Err(ForwardError::MetadataUnsupported));
     assert!(r.check_limits(&carrier(1, 0, serialized(65))) == Err(ForwardError::PayloadTooLarge));
@@ -291,7 +307,7 @@ fn limits_follow_the_fixed_order() {
     t.token_length = 9;
     let long = match OpaqueCarrier::new(t, CarrierBody::Absent, evidence()) {
         Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
+        Err(_) => panic!("well-sized header"),
     };
     assert!(r.check_limits(&long) == Err(ForwardError::TokenTooLong));
     assert!(r.check_limits(&carrier(1, 0, serialized(64))).is_ok());
@@ -325,11 +341,11 @@ fn refusal_and_admission_placement() {
     m.layout = 3;
     let converted = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
         Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
+        Err(_) => panic!("well-sized header"),
     };
     let p = match r.admit(&converted, RouteGate::Open, None) {
         Ok(p) => p,
-        Err(_) => unreachable!("sound conversion"),
+        Err(_) => panic!("sound conversion"),
     };
     assert!(p.metadata == MetadataSource::Converted && p.rebuilt);
     assert!(p.claim == ProtectionClaim::Unclaimed && p.copies == 0);
@@ -367,7 +383,7 @@ fn queue_parks_in_order_and_refuses_when_full() {
     assert!(ForwardQueue::<4>::new(5).err() == Some(RouteConfigError::RetentionExceedsStorage));
     let mut q = match ForwardQueue::<4>::new(2) {
         Ok(q) => q,
-        Err(_) => unreachable!("bounded retention"),
+        Err(_) => panic!("bounded retention"),
     };
     let c = carrier(1, 0, CarrierBody::Absent);
     assert!(q.is_empty() && q.retention() == 2 && q.has_room(7));
@@ -635,7 +651,7 @@ fn config_refuses_duplicates() {
     assert!(refusal(bad) == Some(RouteConfigError::RetentionExceedsCapacity));
     let config = match deploy([descriptor(1, 10), descriptor(2, 11)]) {
         Ok(config) => config,
-        Err(_) => unreachable!("distinct routes"),
+        Err(_) => panic!("distinct routes"),
     };
     assert!(matches!(config.route(1), Some(r) if r.id() == 1));
     assert!(matches!(config.route(2), Some(r) if r.id() == 2) && config.route(3).is_none());
@@ -657,6 +673,9 @@ fn kernel_routes_counts_and_defers() {
     );
     assert!(
         k.unreserved() == 1
+            && !k.unreserved_has_overflowed()
+            && k.has_internal_fault(1) == Ok(false)
+            && k.has_internal_fault(9) == Err(RouteError::UnknownRoute)
             && k.occupied(1) == Ok(0)
             && k.occupied(9) == Err(RouteError::UnknownRoute)
     );
@@ -667,7 +686,7 @@ fn kernel_routes_counts_and_defers() {
             ordinal: 0,
             ..
         } => {}
-        _ => unreachable!("admitted"),
+        _ => panic!("admitted"),
     }
     assert!(k.occupied(2) == Ok(1) && k.forwarded(2, 0).is_ok() && k.occupied(2) == Ok(0));
     assert!(k.forwarded(2, 0) == Err(RouteError::NotLive));
@@ -698,7 +717,7 @@ fn kernel_refuses_and_releases() {
         None,
     ) {
         RouteAdmission::Admitted { ordinal: 1, .. } => {}
-        _ => unreachable!("admitted"),
+        _ => panic!("admitted"),
     }
     assert!(k.discard(1, 1, ForwardError::Expired).is_ok() && k.awaiting_release(1) == Ok(1));
     assert!(k.discard(1, 1, ForwardError::Expired) == Err(RouteError::NotLive));

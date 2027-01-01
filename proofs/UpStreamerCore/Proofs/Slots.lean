@@ -10,12 +10,6 @@ finds exactly the cell that names it. `SlotsWf` states that no ordinal is held t
 release can free only the slot of the ordinal it names. Everything here holds for every `S`.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UpStreamerCore
 
@@ -114,10 +108,6 @@ theorem replace_spec (L : slots.SlotLedger S) (x y : slots.ForwardSlot) :
     exact Or.inl ⟨i.val, hi, he, by simp [h, lift, Array.to_slice_mut, hg, hb]⟩
   · exact Or.inr ⟨hno, by simp [h]⟩
 
-theorem replace_total (L : slots.SlotLedger S) (x y : slots.ForwardSlot) :
-    ∃ v, slots.SlotLedger.impl.replace L x y = ok v := by
-  rcases replace_spec L x y with ⟨_, _, _, h⟩ | ⟨_, h⟩ <;> exact ⟨_, h⟩
-
 /-! ## Counting -/
 
 theorem count_spec (L : slots.SlotLedger S) (tally : slots.SlotTally)
@@ -144,7 +134,7 @@ theorem count_spec (L : slots.SlotLedger S) (tally : slots.SlotTally)
   generalize L.slots.val = l
   induction l with
   | nil => rfl
-  | cons x l ih => cases hx : cell x <;> simp [List.countP_cons, List.filterMap_cons, hx, ih]
+  | cons x l ih => cases hx : cell x <;> simp [hx, ih]
 
 theorem count_held_spec (L : slots.SlotLedger S) :
     ∃ n, slots.SlotLedger.impl.count L .Held = ok n ∧ n.val = (heldOf L).length :=
@@ -170,8 +160,8 @@ theorem vacant_of_lt (L : slots.SlotLedger S) (h : (heldOf L).length < S.val) :
       simp only [List.mem_cons, not_or] at hno
       cases x with
       | Vacant => exact absurd rfl hno.1
-      | Live o => simp [List.filterMap_cons, heldCell, ih hno.2]
-      | Discarded o => simp [List.filterMap_cons, heldCell, ih hno.2]
+      | Live o => simp [heldCell, ih hno.2]
+      | Discarded o => simp [heldCell, ih hno.2]
   simp at this; omega
 
 theorem SlotLedger_new_spec : ∃ L, slots.SlotLedger.impl.new S = ok L ∧ liveOf L = [] ∧
@@ -189,7 +179,7 @@ theorem perm_filterMap_set {β : Type} (f : slots.ForwardSlot → Option β) (l 
   | cons x l ih =>
     cases i with
     | zero =>
-      cases hx : f x <;> cases hy : f y <;> simp [List.filterMap_cons, hx, hy]
+      cases hx : f x <;> cases hy : f y <;> simp [hx, hy]
       exact List.Perm.swap _ _ _
     | succ i =>
       have := ih i (by simpa using h)

@@ -9,12 +9,6 @@ import UpStreamerCore.Proofs.Ingest
 one element of that list, and filling a free position inserts one.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -73,10 +67,6 @@ theorem table_find_spec (t : routing.LaneTable N S R M E) (k : routing.LaneKey) 
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hm
     simpa [List.getElem?_eq_getElem hj] using hno j (by omega)
 
-theorem table_find_total (t : routing.LaneTable N S R M E) (k : routing.LaneKey) :
-    ∃ v, routing.LaneTable.impl.find t k = ok v := by
-  rcases table_find_spec t k with ⟨_, _, _, h⟩ | ⟨_, h⟩ <;> exact ⟨_, h⟩
-
 /-- Replacing the lane at one position replaces one element of the list of lanes. -/
 theorem lanes_split {α : Type} (l : List (Option α)) (i : Nat) (h : i < l.length) :
     ∃ pre post, l.filterMap id = pre ++ (l[i]).toList ++ post ∧
@@ -118,15 +108,11 @@ theorem lane_mut_spec (t : routing.LaneTable N S R M E) (k : routing.LaneKey) (h
   · refine Or.inr ⟨fun L hm => ?_, by simp [h], fun _ => t, by simp [h], rfl⟩
     exact hno _ (by simpa [lanesOf] using hm)
 
-theorem lane_total (t : routing.LaneTable N S R M E) (k : routing.LaneKey) (hk : k ≠ .Free) :
-    ∃ v, routing.LaneTable.impl.lane t k = ok v := by
-  rcases lane_mut_spec t k hk with ⟨_, _, _, _, _, _, h, _⟩ | ⟨_, h, _⟩ <;> exact ⟨_, h⟩
-
 theorem LaneTable_new_spec : ∃ t, routing.LaneTable.impl.new N S R M E = ok t ∧ lanesOf t = [] := by
   obtain ⟨a, ha, hv⟩ := from_fn_const N
     (routing.LaneTable.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOptionRouteLane N S R M E) ()
     none (fun _ => rfl)
   exact ⟨⟨a⟩, by simp [routing.LaneTable.impl.new, ha],
-    by simp [lanesOf, hv, List.filterMap_replicate]⟩
+    by simp [lanesOf, hv]⟩
 
 end UpStreamerCoreProofs

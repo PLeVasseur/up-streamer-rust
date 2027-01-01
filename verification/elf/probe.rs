@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! check-target-elf probe for up-streamer-core C3.
+//! `up-elf-check` probe for up-streamer-core.
 //!
 //! Linked, through opaque inputs: every public function and method of the crate (carrier, config,
 //! routing, queue, forwarding and watchdog modules), every handwritten `PartialEq` and
@@ -57,11 +57,26 @@ fn descriptor(id: u32, source: u64) -> RouteDescriptor<2, 2> {
         },
         payload: PayloadPolicy {
             representation: Some(9),
-            encoding_filter: Some(EncodingFilter { filter: 3, accepted: [Some(1), Some(2)] }),
+            encoding_filter: Some(EncodingFilter {
+                filter: 3,
+                accepted: [Some(1), Some(2)],
+            }),
         },
-        limits: RouteLimits { max_payload: 64, max_token: 8, envelope_fields: 12 },
-        retry: RetryPolicy { retries: 1, transient: codes, eligible: codes },
-        queue: QueuePolicy { retention: 2, capacity: 4, overflow: OverflowStrategy::Oldest },
+        limits: RouteLimits {
+            max_payload: 64,
+            max_token: 8,
+            envelope_fields: 12,
+        },
+        retry: RetryPolicy {
+            retries: 1,
+            transient: codes,
+            eligible: codes,
+        },
+        queue: QueuePolicy {
+            retention: 2,
+            capacity: 4,
+            overflow: OverflowStrategy::Oldest,
+        },
         monitors: [Some(7), None],
     }
 }
@@ -70,7 +85,7 @@ fn descriptor(id: u32, source: u64) -> RouteDescriptor<2, 2> {
 pub fn audit_carrier(source: u64, wall: Option<u64>, body: CarrierBody) -> Option<OpaqueCarrier> {
     let header = CarrierHeader {
         source,
-        id: UUID::from_words(black_box(1000 << 16), black_box(1 << 63)),
+        id: UUID::from_words(black_box((1000 << 16) | 0x7000), black_box(1 << 63)),
         ttl_ms: black_box(50),
         envelope: EnvelopeCheck::Valid,
         fields: black_box(6),
@@ -110,12 +125,27 @@ pub fn audit_route(id: u32, frame: &OpaqueCarrier, wall: Option<u64>, closure: R
             let _ = black_box(p == black_box(p));
         }
         let _ = black_box(r.declares(closure));
-        let _ = black_box(ForwardAttempt::plan(&r, black_box(3), black_box(1), &frame.body()));
+        let _ = black_box(ForwardAttempt::plan(
+            &r,
+            black_box(3),
+            black_box(1),
+            &frame.body(),
+        ));
         if let Some(status) = RefusalCode::from_code(black_box(UCode::Unavailable)) {
-            let submit = FailedSubmit { status, has_room: black_box(true), fuel: black_box(1) };
+            let submit = FailedSubmit {
+                status,
+                has_room: black_box(true),
+                fuel: black_box(1),
+            };
             let d = black_box(retry_disposition(&r, submit));
             let _ = black_box(d == black_box(d));
-            let _ = black_box(failure_disposition(&r, frame, RouteGate::Closed, wall, submit));
+            let _ = black_box(failure_disposition(
+                &r,
+                frame,
+                RouteGate::Closed,
+                wall,
+                submit,
+            ));
         }
         let _ = black_box(victim_cause(frame, black_box(RouteGate::Open), wall));
     }
@@ -125,9 +155,18 @@ pub fn audit_route(id: u32, frame: &OpaqueCarrier, wall: Option<u64>, closure: R
 #[no_mangle]
 #[inline(never)]
 pub fn audit_values(encoding: u16, closure: RouteClosure) {
-    let filter = black_box(EncodingFilter { filter: 3, accepted: [Some(1), Some(2)] });
+    let filter = black_box(EncodingFilter {
+        filter: 3,
+        accepted: [Some(1), Some(2)],
+    });
     let _ = black_box(filter.accepts(encoding));
-    let _ = black_box(closure == black_box(RouteClosure::Tripped { monitor: 0, condition: 7 }));
+    let _ = black_box(
+        closure
+            == black_box(RouteClosure::Tripped {
+                monitor: 0,
+                condition: 7,
+            }),
+    );
     let _ = black_box(black_box(RouteGate::Open) == black_box(RouteGate::Closed));
     let _ = black_box(black_box(CarrierLeg::Bytes) == black_box(CarrierLeg::Slot));
     let _ = black_box(black_box(LoanAccess::Held) == black_box(LoanAccess::Invalid));
@@ -155,6 +194,8 @@ pub fn audit_kernel(k: &mut Kernel, frame: &OpaqueCarrier, wall: Option<u64>, ca
     let _ = black_box(k.discard(black_box(2), black_box(0), cause));
     let _ = black_box(k.release(black_box(2), black_box(0)));
     let _ = black_box(k.unreserved());
+    let _ = black_box(k.unreserved_has_overflowed());
+    let _ = black_box(k.has_internal_fault(1));
     let _ = black_box(k.occupied(1));
     let _ = black_box(k.awaiting_release(1));
     let _ = black_box(k.gate(1));
@@ -207,16 +248,32 @@ pub fn audit_forwarding(cause: ForwardError, report: ForwardReport) {
 }
 
 /// Entry driven by the harness runtime; `black_box` keeps every probe live.
-pub fn uvh_audit_entry() {
-    let body = black_box(CarrierBody::Serialized { encoding: 1, length: 3 });
+pub fn up_audit_entry() {
+    let body = black_box(CarrierBody::Serialized {
+        encoding: 1,
+        length: 3,
+    });
     if let Some(frame) = audit_carrier(black_box(5), black_box(Some(1000)), body) {
-        audit_route(black_box(1), &frame, black_box(Some(1000)), black_box(RouteClosure::Disabled));
+        audit_route(
+            black_box(1),
+            &frame,
+            black_box(Some(1000)),
+            black_box(RouteClosure::Disabled),
+        );
         let mut config = Config::new();
         audit_deployment(&mut config);
         let mut kernel = Kernel::new(config);
-        audit_kernel(&mut kernel, &frame, black_box(None), black_box(ForwardError::Expired));
+        audit_kernel(
+            &mut kernel,
+            &frame,
+            black_box(None),
+            black_box(ForwardError::Expired),
+        );
         audit_queue(&frame, black_box(7));
     }
     audit_values(black_box(2), black_box(RouteClosure::Disabled));
-    audit_forwarding(black_box(ForwardError::Gated), black_box(ForwardReport::AckLost));
+    audit_forwarding(
+        black_box(ForwardError::Gated),
+        black_box(ForwardReport::AckLost),
+    );
 }

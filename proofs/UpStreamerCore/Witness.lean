@@ -1,17 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
-import UpStreamerCoreAllProofs
+import UpStreamerCore.Proofs.Instances
 
 /-!
 # Non-vacuity witnesses (A01)
 
-Every obligation in `verification/obligations.json` is applied here to concrete values. The
+Every top-level A01 refinement theorem is applied here to concrete values. The
 fixture is one publish frame on one validated slot-to-slot route: `frame` (UUIDv7 created at
 1000 ms, time to live 50 ms, three serialized bytes) is described by the carrier `described`, and
 `fwdRoute` (built from `descriptor`) describes the spec `route`. `carrier_matches`,
 `route_matches`, `lane1_matches` and `kernel1_matches` prove those relations, so the premises of
-every registered A01 refinement are inhabited. The capacities are none of the parent slice's: two routes,
-five forward slots, three reservations, one monitor and one filtered encoding. Each witness theorem's proof term is the obligation applied to its arguments;
-`check-proofs` checks that shape in the kernel sweep.
+every registered A01 refinement are inhabited. The capacities are two routes,
+five forward slots, three reservations, one monitor and one filtered encoding.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -74,6 +73,7 @@ theorem monitors_match (m : Nat) :
 theorem route_matches : RouteMatches key fwdRoute route where
   id := rfl
   source := rfl
+  concrete := by decide
   ingress := rfl
   egress := rfl
   access := rfl
@@ -116,6 +116,8 @@ def described : carrier.OpaqueCarrier := ⟨header, body, evidence⟩
 theorem carrier_matches : CarrierMatches key route frame described where
   source := rfl
   high := by decide
+  low := by decide
+  idValid := by decide
   ttl := rfl
   envelope := by decide
   fields := by decide
@@ -137,7 +139,7 @@ def descriptor2 : config.RouteDescriptor 1#usize 1#usize :=
   { descriptor with id := 2#u32, source := 6#u64 }
 
 theorem route2_matches : RouteMatches key ⟨descriptor2⟩ route2 :=
-  { route_matches with id := rfl, source := rfl }
+  { route_matches with id := rfl, source := rfl, concrete := by decide }
 
 /-- One parked reservation (ordinal 0) holding `described`, retention 2 of 3. -/
 def queue1 : queue.ForwardQueue 3#usize :=
@@ -201,7 +203,7 @@ def noLosses : forwarding.LossCounters :=
 def lane1 : routing.RouteLane 5#usize 3#usize 1#usize 1#usize :=
   { route := fwdRoute, reservations := queue1, closure := none, losses := { noLosses with expired := ⟨1#u32, false⟩ },
     slots := ⟨Array.make 5#usize [.Discarded 1#u64, .Live 0#u64, .Vacant, .Vacant, .Vacant]⟩
-    next := 2#u64 }
+    next := 2#u64, internal_fault := false }
 
 theorem lane1_matches : LaneMatches key lane1 route state1 where
   route := route_matches
@@ -247,6 +249,7 @@ theorem lane1_matches : LaneMatches key lane1 route state1 where
         ite_false]
       have hg : g.val ≠ 6 := Ne.symm hne
       simp [hg]; rfl
+  noFault := rfl
 
 
 /-- Replacing only the counts, keeping the right filter, cannot satisfy the relation. -/
@@ -259,13 +262,14 @@ theorem wrong_counts_rejected :
 
 /-- A kernel for two routes, one deployed. -/
 def kernel1 : routing.UStreamerKernel 2#usize 5#usize 3#usize 1#usize 1#usize :=
-  { table := ⟨Array.make 2#usize [some lane1, none]⟩, unreserved_total := 0#u32 }
+  { table := ⟨Array.make 2#usize [some lane1, none]⟩, unreserved := forwarding.ZERO_TALLY }
 
 /-- Its spec Streamer. -/
 def streamer1 : Streamer := { routes := [(route, state1)] }
 
 theorem kernel1_matches : KernelMatches key kernel1 streamer1 :=
-  ⟨⟨.cons lane1_matches .nil, by simp [streamer1], by simp [streamer1]⟩, rfl⟩
+  ⟨⟨.cons lane1_matches .nil, by simp [streamer1], by simp [streamer1]⟩,
+    by simp [kernel1, streamer1, absTally, forwarding.ZERO_TALLY, Streamer.unreservedReport, Tally.ofOrdinal]⟩
 
 /-- A deployment without routes, for two. -/
 def config0 : routing.ValidatedStreamerConfig 2#usize 5#usize 3#usize 1#usize 1#usize :=
@@ -298,8 +302,8 @@ theorem CarrierBody_is_present_w :
   CarrierBody_is_present_spec body frame.payload carrier_matches.body
 
 theorem OpaqueCarrier_new_w :
-    type_of% (OpaqueCarrier_new_spec frame header body evidence (by decide)) :=
-  OpaqueCarrier_new_spec frame header body evidence (by decide)
+    type_of% (OpaqueCarrier_new_spec frame header body evidence (by decide) (by decide) (by decide)) :=
+  OpaqueCarrier_new_spec frame header body evidence (by decide) (by decide) (by decide)
 
 theorem OpaqueCarrier_source_w :
     type_of% (OpaqueCarrier_source_spec key route frame described carrier_matches) :=
@@ -519,6 +523,10 @@ theorem WorkerWatchdog_rearm_w :
     type_of% (WorkerWatchdog_rearm_spec watch state1 {}) :=
   WorkerWatchdog_rearm_spec watch state1 {}
 
+theorem RouteLane_new_w :
+    type_of% (RouteLane_new_spec (S := 5#usize) (R := 3#usize) fwdRoute route route_matches) :=
+  RouteLane_new_spec (S := 5#usize) (R := 3#usize) fwdRoute route route_matches
+
 theorem ValidatedStreamerConfig_new_w :
     type_of% (ValidatedStreamerConfig_new_refines key 2#usize 5#usize 3#usize 1#usize 1#usize) :=
   ValidatedStreamerConfig_new_refines key 2#usize 5#usize 3#usize 1#usize 1#usize
@@ -587,6 +595,14 @@ theorem UStreamerKernel_unreserved_w :
     type_of% (UStreamerKernel_unreserved_refines kernel1 streamer1 kernel1_matches) :=
   UStreamerKernel_unreserved_refines kernel1 streamer1 kernel1_matches
 
+theorem UStreamerKernel_unreserved_has_overflowed_w :
+    type_of% (UStreamerKernel_unreserved_has_overflowed_refines kernel1 streamer1 kernel1_matches) :=
+  UStreamerKernel_unreserved_has_overflowed_refines kernel1 streamer1 kernel1_matches
+
+theorem UStreamerKernel_has_internal_fault_w :
+    type_of% (UStreamerKernel_has_internal_fault_refines kernel1 streamer1 kernel1_matches 1#u32) :=
+  UStreamerKernel_has_internal_fault_refines kernel1 streamer1 kernel1_matches 1#u32
+
 /-! ## Release identity on the fixture -/
 
 /-- One release on a kernel whose Streamer has the single route `route` in state `s`. -/
@@ -635,7 +651,7 @@ def state2 : State :=
 
 /-- The lane of `route` in `state2`. -/
 def lane2 : routing.RouteLane 5#usize 3#usize 1#usize 1#usize :=
-  { route := fwdRoute, closure := none, losses := noLosses, next := 2#u64
+  { route := fwdRoute, closure := none, losses := noLosses, next := 2#u64, internal_fault := false
     reservations := { entries := Array.make 3#usize [some ⟨0#u64, .Parked, described⟩,
         some ⟨1#u64, .Parked, described⟩, none], held := 2#usize, bound := 2#usize }
     slots := ⟨Array.make 5#usize [.Live 1#u64, .Live 0#u64, .Vacant, .Vacant, .Vacant]⟩ }
@@ -684,6 +700,7 @@ theorem lane2_matches : LaneMatches key lane2 route state2 where
         ite_false]
       have hg : g.val ≠ 6 := Ne.symm hne
       simp [hg]; rfl
+  noFault := rfl
 
 
 /-- At capacity, retry ordinal 0 with a conflicting zero TTL instead of the stored 50 ms. -/

@@ -231,10 +231,9 @@ fn downstream_composition() -> Result<(), Box<dyn Error>> {
     let mut order: BTreeMap<AttemptKey, u8> = BTreeMap::new();
     for attempt in 0..2 {
         let plan = ForwardAttempt::plan(&route, 0, attempt, &frame.body());
-        if let Some(key) = plan.loan {
-            loans.insert(key, "loan");
-            order.insert(key, plan.copies);
-        }
+        let key = plan.loan.ok_or("slot leg must plan a loan generation")?;
+        loans.insert(key, "loan");
+        order.insert(key, plan.copies);
     }
     assert_eq!((loans.len(), order.len()), (2, 2));
 
@@ -248,14 +247,15 @@ fn downstream_composition() -> Result<(), Box<dyn Error>> {
         fuel: 1,
     };
     let decision = failure_disposition(&route, &frame, RouteGate::Open, Some(1000), submit);
-    if let ForwardDisposition::Discard { cause } = decision {
-        kernel.discard(1, 0, cause)?;
-        assert_eq!(losses_of(&kernel, 1)?.count(cause), 1);
-        assert_eq!(
-            cause.to_string(),
-            "no retention left to retry a failure: UNAVAILABLE"
-        );
-    }
+    let ForwardDisposition::Discard { cause } = decision else {
+        return Err(format!("expected Discard disposition, got {decision:?}").into());
+    };
+    kernel.discard(1, 0, cause)?;
+    assert_eq!(losses_of(&kernel, 1)?.count(cause), 1);
+    assert_eq!(
+        cause.to_string(),
+        "no retention left to retry a failure: UNAVAILABLE"
+    );
     kernel.release(1, 0)?;
     let refused: Box<dyn Error> = match kernel.release(1, 0) {
         Ok(()) => return Err("ordinal 0 was released twice".into()),

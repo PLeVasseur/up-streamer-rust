@@ -9,12 +9,6 @@ with egress placement, declared closures and the reverse reservation agree with 
 `checkPayload`, `limits`, `refusal`, `transfer`, `declared` and `State.busy`.
 -/
 
-/- Style linters only; `--wfail` keeps every other warning fatal. -/
-set_option linter.unusedSimpArgs false
-set_option linter.unusedTactic false
-set_option linter.unreachableTactic false
-set_option linter.unnecessarySeqFocus false
-
 open Aeneas Aeneas.Std Result
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
 open UpStreamerCore
@@ -58,7 +52,7 @@ theorem monitorList_iff (a : Array (Option Std.U32) M) :
     · have hsome : (a.val[i]?.join).isSome = true :=
         Bool.eq_true_of_not_eq_false (Nat.find_min bound hi)
       obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hsome
-      simp [List.getElem?_map, List.getElem?_range, hi, hv]
+      simp [hi, hv]
     · have hnone : (a.val[i]?.join).isSome = false := by
         have hle := Nat.le_of_not_lt hi
         clear hi
@@ -143,22 +137,13 @@ theorem ForwardRoute_new_refines (d : config.RouteDescriptor M E) :
   rw [ForwardRoute_new_eq]
   split_ifs <;> simp_all
 
-theorem ForwardRoute_new_total (d : config.RouteDescriptor M E) :
-    ∃ v, routing.ForwardRoute.impl.new d = ok v := ⟨_, ForwardRoute_new_eq d⟩
-
 theorem ForwardRoute_id_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
     (hr : RouteMatches key ρ r) : ∃ v, routing.ForwardRoute.impl.id ρ = ok v ∧ v.val = r.id :=
   ⟨_, rfl, hr.id⟩
 
-theorem ForwardRoute_id_total (ρ : routing.ForwardRoute M E) : ∃ v, routing.ForwardRoute.impl.id ρ = ok v :=
-  ⟨_, rfl⟩
-
 theorem ForwardRoute_retries_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
     (hr : RouteMatches key ρ r) :
     ∃ v, routing.ForwardRoute.impl.retries ρ = ok v ∧ v.val = r.retries := ⟨_, rfl, hr.retries⟩
-
-theorem ForwardRoute_retries_total (ρ : routing.ForwardRoute M E) :
-    ∃ v, routing.ForwardRoute.impl.retries ρ = ok v := ⟨_, rfl⟩
 
 theorem ForwardRoute_reserves_spec (key : Uri → Std.U64)
     (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
@@ -176,9 +161,6 @@ theorem ForwardRoute_reserves_spec (key : Uri → Std.U64)
 theorem ForwardRoute_reserves_eq (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
     routing.ForwardRoute.impl.reserves ρ c = ok (decide (c.header.source = ρ.descriptor.source)) := by
   simp [routing.ForwardRoute.impl.reserves, carrier.OpaqueCarrier.impl.source]
-
-theorem ForwardRoute_reserves_total (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
-    ∃ v, routing.ForwardRoute.impl.reserves ρ c = ok v := ⟨_, ForwardRoute_reserves_eq ρ c⟩
 
 /-! ## Encoding filter -/
 
@@ -230,9 +212,6 @@ theorem EncodingFilter_accepts_spec (key : Uri → Std.U64) (ρ : routing.Forwar
       ∃ admitted, r.encoding = some (x.filter.val, admitted) ∧ (b = true ↔ toU16 e ∈ admitted) := by
   refine ⟨_, EncodingFilter_accepts_eq x e, _, by rw [hr.encoding, hx]; rfl, ?_⟩
   rw [mem_map_toU16, decide_eq_true_eq]
-
-theorem EncodingFilter_accepts_total (x : config.EncodingFilter E) (e : Std.U16) :
-    ∃ b, config.EncodingFilter.impl.accepts x e = ok b := ⟨_, EncodingFilter_accepts_eq x e⟩
 
 /-! ## Payload check -/
 
@@ -292,20 +271,19 @@ theorem ForwardRoute_check_body_spec (key : Uri → Std.U64) (ρ : routing.Forwa
         simp only [h, ite_false, refusalOf, absCause]
         rw [ite_eq_right (by simpa using h')]
   | loaned n x i s =>
+    unfold Route.legs
     rw [hr.names, ← hr.ingress, ← hr.egress, ← hr.access]
     rcases hrep : ρ.descriptor.payload.representation with _ | rep
     · simp [refusalOf, absCause]
     · by_cases hrn : rep = n
       · subst hrn
-        by_cases hi : x.val ≤ i.val <;> simp [hi, refusalOf, absCause] <;>
-          cases ρ.descriptor.path.ingress <;> cases ρ.descriptor.path.egress <;>
-          cases ρ.descriptor.path.loan_access <;> simp [absLeg, absAccess, refusalOf, absCause] <;>
-          (try omega)
+        by_cases hi : x.val ≤ i.val
+        · cases ρ.descriptor.path.ingress <;> cases ρ.descriptor.path.egress <;>
+            cases ρ.descriptor.path.loan_access <;>
+            simp [hi, absLeg, absAccess, Binding.storage, refusalOf, absCause]
+        · simp [hi, refusalOf, absCause]
       · have : ¬ rep.val = n.val := fun e => hrn (UScalar.eq_of_val_eq e)
         simp [hrn, this, refusalOf, absCause]
-
-theorem ForwardRoute_check_body_total (ρ : routing.ForwardRoute M E) (b : carrier.CarrierBody) :
-    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o := ⟨_, check_body_eq ρ b⟩
 
 /-! ## Static limits and refusal -/
 
@@ -360,7 +338,9 @@ theorem limits_eq (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
           cases hm : (reusesModel c || soundConversion c)
           · simp
           · simp only [ite_true, Bool.true_eq_false, ite_false]
-            cases cb <;> dsimp only <;> split_ifs <;> first | rfl | contradiction | simp_all
+            cases cb with
+            | Ok _ => dsimp only; split_ifs <;> rfl
+            | Err _ => rfl
   · simp [hs]
 
 theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
@@ -411,9 +391,6 @@ theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
                 simp [h3, h4, refusalOf, absCause]
             · simp [refusalOf]
 
-theorem ForwardRoute_check_limits_total (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
-    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o := ⟨_, limits_eq ρ c⟩
-
 theorem limits_none_metadata (r : Route) (f : Frame) (h : limits r f = none) :
     metadataOK r.semantics r f = true := by
   unfold limits limitsUnder at h
@@ -435,13 +412,6 @@ theorem ForwardRoute_check_frame_spec (key : Uri → Std.U64)
     | Closed => exact ⟨.Err .Gated, by simp, rfl⟩
     | Open => exact ⟨lo, by simp [hlo], by simpa [refusalOf, isClosed] using hlor⟩
   · exact ⟨.Err e, by simp, rfl⟩
-
-theorem ForwardRoute_check_frame_total (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier)
-    (gate : routing.RouteGate) (wall : Option Std.U64) :
-    ∃ o, routing.ForwardRoute.impl.check_frame ρ c gate wall = ok o := by
-  unfold routing.ForwardRoute.impl.check_frame
-  rw [expiry_eq]
-  cases expiryModel c wall <;> cases gate <;> simp [limits_eq]
 
 /-- Admission returns the checked placement exactly when the spec refuses nothing, and the
 placement is the spec transfer plan; otherwise it returns the spec refusal cause. -/
@@ -471,14 +441,6 @@ theorem ForwardRoute_admit_spec (key : Uri → Std.U64)
       · cases hor
       · exact hor.symm
   · exact ⟨.Err e, by simp, rfl⟩
-
-theorem ForwardRoute_admit_total (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier)
-    (gate : routing.RouteGate) (wall : Option Std.U64) :
-    ∃ v, routing.ForwardRoute.impl.admit ρ c gate wall = ok v := by
-  obtain ⟨o, ho⟩ := ForwardRoute_check_frame_total ρ c gate wall
-  unfold routing.ForwardRoute.impl.admit
-  rw [ho]
-  cases o <;> simp [placement_eq]
 
 /-! ## Declared closures -/
 
@@ -515,24 +477,15 @@ theorem ForwardRoute_declares_spec (key : Uri → Std.U64) (ρ : routing.Forward
       · have : d.val ≠ c.val := fun e => h (UScalar.eq_of_val_eq e)
         simp [h, this]
 
-theorem ForwardRoute_declares_total (ρ : routing.ForwardRoute M E) (cl : routing.RouteClosure) :
-    ∃ v, routing.ForwardRoute.impl.declares ρ cl = ok v := ⟨_, declares_eq ρ cl⟩
-
 /-! ## Reverse reservation -/
 
 theorem ReverseReservation_vacant_spec :
     ∃ v, routing.ReverseReservation.impl.vacant = ok v ∧ v.holder.map (·.val) = ({} : State).busy :=
   ⟨_, rfl, rfl⟩
 
-theorem ReverseReservation_vacant_total : ∃ v, routing.ReverseReservation.impl.vacant = ok v :=
-  ⟨_, rfl⟩
-
 theorem ReverseReservation_owner_spec (v : routing.ReverseReservation) (s : State)
     (h : v.holder.map (·.val) = s.busy) :
     ∃ o, routing.ReverseReservation.impl.owner v = ok o ∧ o.map (·.val) = s.busy := ⟨_, rfl, h⟩
-
-theorem ReverseReservation_owner_total (v : routing.ReverseReservation) :
-    ∃ o, routing.ReverseReservation.impl.owner v = ok o := ⟨_, rfl⟩
 
 /-- A claim succeeds exactly when the spec reservation is free (`attempts` requires
 `busy.isNone`), and then records the occurrence as the reserved owner. -/
@@ -547,10 +500,6 @@ theorem ReverseReservation_claim_spec (v : routing.ReverseReservation) (s : Stat
     exact ⟨.Ok (), ⟨some i⟩, rfl, fun _ => ⟨rfl, rfl⟩, by simp [← h]⟩
   · rw [hv] at h
     exact ⟨.Err .Occupied, v, rfl, by simp [← h], fun _ => ⟨rfl, by simp [hv, h]⟩⟩
-
-theorem ReverseReservation_claim_total (v : routing.ReverseReservation) (i : Std.U64) :
-    ∃ x, routing.ReverseReservation.impl.claim v i = ok x := by
-  unfold routing.ReverseReservation.impl.claim; cases v.holder <;> simp
 
 /-- Release refines `Event.reverseDone`. -/
 theorem ReverseReservation_release_spec (v : routing.ReverseReservation) (s : State)
@@ -569,13 +518,6 @@ theorem ReverseReservation_release_spec (v : routing.ReverseReservation) (s : St
     · have : ¬ o.val = i.val := fun e => ho (UScalar.eq_of_val_eq e)
       exact ⟨.Err .NotOwner, v, by simp [ho], by simp [hv, ← h, this],
         by simp [← h, this]⟩
-
-theorem ReverseReservation_release_total (v : routing.ReverseReservation) (i : Std.U64) :
-    ∃ x, routing.ReverseReservation.impl.release v i = ok x := by
-  unfold routing.ReverseReservation.impl.release
-  rcases v.holder with _ | o
-  · simp
-  · by_cases ho : o = i <;> simp [ho]
 
 /-! ## Equality -/
 

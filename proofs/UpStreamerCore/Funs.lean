@@ -23,7 +23,7 @@ set_option maxRecDepth 2048
 namespace UpStreamerCore
 
 /-- [up_core::status::{up_core::status::UCode}::is_ok]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/03f07bf/safety-core/crates/up-core/src/status.rs', lines 146:4-146:36
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 232:4-232:36
     Name pattern: [up_core::status::{up_core::status::UCode}::is_ok]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::UCode}::is_ok"]
@@ -49,7 +49,7 @@ def up_core.status.UCode.impl.is_ok
   | up_core.status.UCode.Unauthenticated => ok false
 
 /-- [up_core::status::{up_core::status::RefusalCode}::from_code]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/03f07bf/safety-core/crates/up-core/src/status.rs', lines 279:4-279:55
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 760:4-760:55
     Name pattern: [up_core::status::{up_core::status::RefusalCode}::from_code]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::RefusalCode}::from_code"]
@@ -63,7 +63,7 @@ def up_core.status.RefusalCode.impl.from_code
   else ok (some { refused_code := code })
 
 /-- [up_core::status::{up_core::status::RefusalCode}::code]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/03f07bf/safety-core/crates/up-core/src/status.rs', lines 289:4-289:36
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 770:4-770:36
     Name pattern: [up_core::status::{up_core::status::RefusalCode}::code]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::RefusalCode}::code"]
@@ -72,7 +72,7 @@ def up_core.status.RefusalCode.impl.code
   ok self.refused_code
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::msb]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/03f07bf/safety-core/crates/up-core/src/uuid/mod.rs', lines 140:4-140:34
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 313:4-313:34
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::msb]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::msb"]
@@ -89,8 +89,26 @@ def up_core.uuid.UUID.impl.msb
   ok (core.num.U64.from_be_bytes
     (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
 
+/-- [up_core::uuid::{up_core::uuid::UUID}::lsb]:
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 320:4-320:34
+    Name pattern: [up_core::uuid::{up_core::uuid::UUID}::lsb]
+    Visibility: public -/
+@[rust_fun "up_core::uuid::{up_core::uuid::UUID}::lsb"]
+def up_core.uuid.UUID.impl.lsb
+  (self : up_core.uuid.UUID) : Result Std.U64 := do
+  let i ← Array.index_usize self.bytes 8#usize
+  let i1 ← Array.index_usize self.bytes 9#usize
+  let i2 ← Array.index_usize self.bytes 10#usize
+  let i3 ← Array.index_usize self.bytes 11#usize
+  let i4 ← Array.index_usize self.bytes 12#usize
+  let i5 ← Array.index_usize self.bytes 13#usize
+  let i6 ← Array.index_usize self.bytes 14#usize
+  let i7 ← Array.index_usize self.bytes 15#usize
+  ok (core.num.U64.from_be_bytes
+    (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
+
 /-- [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/03f07bf/safety-core/crates/up-core/src/uuid/mod.rs', lines 160:4-160:43
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 333:4-333:43
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::timestamp_ms"]
@@ -98,6 +116,42 @@ def up_core.uuid.UUID.impl.timestamp_ms
   (self : up_core.uuid.UUID) : Result Std.U64 := do
   let i ← up_core.uuid.UUID.impl.msb self
   i >>> 16#i32
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::version]:
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 339:4-339:37
+    Name pattern: [up_core::uuid::{up_core::uuid::UUID}::version]
+    Visibility: public -/
+@[rust_fun "up_core::uuid::{up_core::uuid::UUID}::version"]
+def up_core.uuid.UUID.impl.version
+  (self : up_core.uuid.UUID) : Result Std.U8 := do
+  let i ← up_core.uuid.UUID.impl.msb self
+  let i1 ← i >>> 12#i32
+  let i2 ← lift (i1 &&& 15#u64)
+  ok (UScalar.cast .U8 i2)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::variant]:
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 345:4-345:37
+    Name pattern: [up_core::uuid::{up_core::uuid::UUID}::variant]
+    Visibility: public -/
+@[rust_fun "up_core::uuid::{up_core::uuid::UUID}::variant"]
+def up_core.uuid.UUID.impl.variant
+  (self : up_core.uuid.UUID) : Result Std.U8 := do
+  let i ← up_core.uuid.UUID.impl.lsb self
+  let i1 ← i >>> 62#i32
+  ok (UScalar.cast .U8 i1)
+
+/-- [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]:
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 351:4-351:44
+    Name pattern: [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]
+    Visibility: public -/
+@[rust_fun "up_core::uuid::{up_core::uuid::UUID}::is_uprotocol"]
+def up_core.uuid.UUID.impl.is_uprotocol
+  (self : up_core.uuid.UUID) : Result Bool := do
+  let i ← up_core.uuid.UUID.impl.version self
+  if i = 7#u8
+  then let i1 ← up_core.uuid.UUID.impl.variant self
+       ok (i1 = 2#u8)
+  else ok false
 
 /-- [up_streamer_core::carrier::MIN_HEADER_FIELDS]
     Source: 'crates/up-streamer-core/src/carrier.rs', lines 13:0-13:32 -/
@@ -704,7 +758,7 @@ def carrier.CarrierPlacement.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::new]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 385:4-399:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 388:4-405:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.new
   (header : carrier.CarrierHeader) (body : carrier.CarrierBody)
@@ -716,31 +770,35 @@ def carrier.OpaqueCarrier.impl.new
   else
     if header.fields > carrier.MAX_HEADER_FIELDS
     then ok (core.result.Result.Err forwarding.ForwardError.Malformed)
-    else ok (core.result.Result.Ok { header, payload := body, evidence })
+    else
+      let b ← up_core.uuid.UUID.impl.is_uprotocol header.id
+      if b
+      then ok (core.result.Result.Ok { header, payload := body, evidence })
+      else ok (core.result.Result.Err forwarding.ForwardError.Malformed)
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::source]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 403:4-405:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 409:4-411:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.source
   (self : carrier.OpaqueCarrier) : Result Std.U64 := do
   ok self.header.source
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::body]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 408:4-410:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 414:4-416:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.body
   (self : carrier.OpaqueCarrier) : Result carrier.CarrierBody := do
   ok self.payload
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::created_ms]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 414:4-416:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 420:4-422:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.created_ms
   (self : carrier.OpaqueCarrier) : Result Std.U64 := do
   up_core.uuid.UUID.impl.timestamp_ms self.header.id
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::header_width]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 420:4-425:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 426:4-431:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.header_width
   (self : carrier.OpaqueCarrier) : Result Std.U8 := do
@@ -751,7 +809,7 @@ def carrier.OpaqueCarrier.impl.header_width
     ok (core.num.U8.saturating_add self.header.fields 1#u8)
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::check_expiry]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 469:4-484:5
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 475:4-493:5
     Visibility: public -/
 def carrier.OpaqueCarrier.impl.check_expiry
   (self : carrier.OpaqueCarrier) (wall : Option Std.U64) :
@@ -760,25 +818,29 @@ def carrier.OpaqueCarrier.impl.check_expiry
   if self.header.ttl_ms = 0#u32
   then ok (core.result.Result.Ok ())
   else
-    match wall with
-    | none =>
-      ok (core.result.Result.Err forwarding.ForwardError.ClockUnreadable)
-    | some now =>
-      let i ← carrier.OpaqueCarrier.impl.created_ms self
-      let i1 ← lift (UScalar.cast .U64 self.header.ttl_ms)
-      let deadline ← lift (core.num.U64.saturating_add i i1)
-      if now > deadline
-      then ok (core.result.Result.Err forwarding.ForwardError.Expired)
-      else ok (core.result.Result.Ok ())
+    let b ← up_core.uuid.UUID.impl.is_uprotocol self.header.id
+    if b
+    then
+      match wall with
+      | none =>
+        ok (core.result.Result.Err forwarding.ForwardError.ClockUnreadable)
+      | some now =>
+        let i ← carrier.OpaqueCarrier.impl.created_ms self
+        let i1 ← lift (UScalar.cast .U64 self.header.ttl_ms)
+        let deadline ← lift (core.num.U64.saturating_add i i1)
+        if now > deadline
+        then ok (core.result.Result.Err forwarding.ForwardError.Expired)
+        else ok (core.result.Result.Ok ())
+    else ok (core.result.Result.Err forwarding.ForwardError.Expired)
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::token_length]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 486:4-488:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 495:4-497:5 -/
 def carrier.OpaqueCarrier.impl.token_length
   (self : carrier.OpaqueCarrier) : Result Std.U32 := do
   ok self.header.token_length
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::has_valid_envelope]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 490:4-492:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 499:4-501:5 -/
 def carrier.OpaqueCarrier.impl.has_valid_envelope
   (self : carrier.OpaqueCarrier) : Result Bool := do
   match self.header.envelope with
@@ -786,13 +848,13 @@ def carrier.OpaqueCarrier.impl.has_valid_envelope
   | carrier.EnvelopeCheck.Invalid => ok false
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::fields]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 494:4-496:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 503:4-505:5 -/
 def carrier.OpaqueCarrier.impl.fields
   (self : carrier.OpaqueCarrier) : Result Std.U8 := do
   ok self.header.fields
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::has_sound_conversion]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 507:4-515:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 516:4-524:5 -/
 def carrier.OpaqueCarrier.impl.has_sound_conversion
   (self : carrier.OpaqueCarrier) : Result Bool := do
   match self.evidence.conversion with
@@ -803,7 +865,7 @@ def carrier.OpaqueCarrier.impl.has_sound_conversion
     | carrier.EgressDecoding.Mismatch => ok false
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::reuses_metadata]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 500:4-505:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 509:4-514:5 -/
 def carrier.OpaqueCarrier.impl.reuses_metadata
   (self : carrier.OpaqueCarrier) : Result Bool := do
   let (ed, raw_exact) ←
@@ -847,7 +909,7 @@ def carrier.OpaqueCarrier.impl.reuses_metadata
   else ok false
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::metadata_supported]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 518:4-520:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 527:4-529:5 -/
 def carrier.OpaqueCarrier.impl.metadata_supported
   (self : carrier.OpaqueCarrier) : Result Bool := do
   let b ← carrier.OpaqueCarrier.impl.reuses_metadata self
@@ -856,7 +918,7 @@ def carrier.OpaqueCarrier.impl.metadata_supported
   else carrier.OpaqueCarrier.impl.has_sound_conversion self
 
 /-- [up_streamer_core::carrier::{up_streamer_core::carrier::OpaqueCarrier}::placement]:
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 523:4-568:5 -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 532:4-577:5 -/
 def carrier.OpaqueCarrier.impl.placement
   (self : carrier.OpaqueCarrier) (egress : carrier.CarrierLeg)
   (access : carrier.LoanAccess) (output_layout : Std.U32) :
@@ -1229,7 +1291,7 @@ def forwarding.ForwardError.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardError}::bucket]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 159:4-169:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 118:4-128:5
     Visibility: public -/
 def forwarding.ForwardError.impl.bucket
   (self : forwarding.ForwardError) : Result forwarding.ForwardError := do
@@ -1274,7 +1336,7 @@ def forwarding.ForwardError.impl.bucket
     | some status => ok (forwarding.ForwardError.Failed status)
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardError}::variant_code]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 172:4-191:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 131:4-150:5 -/
 def forwarding.ForwardError.impl.variant_code
   (self : forwarding.ForwardError) : Result Std.U8 := do
   match self with
@@ -1296,7 +1358,7 @@ def forwarding.ForwardError.impl.variant_code
   | forwarding.ForwardError.GatedFailed _ => ok 15#u8
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardError}::status_detail]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 206:4-213:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 165:4-172:5 -/
 def forwarding.ForwardError.impl.status_detail
   (self : forwarding.ForwardError) : Result Std.U32 := do
   match self with
@@ -1324,7 +1386,7 @@ def forwarding.ForwardError.impl.status_detail
     config.code_bit u
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardError}::detail]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 196:4-201:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 155:4-160:5 -/
 def forwarding.ForwardError.impl.detail
   (self : forwarding.ForwardError) : Result Std.U32 := do
   match self with
@@ -1370,7 +1432,7 @@ def forwarding.ForwardError.impl.detail
     forwarding.ForwardError.impl.status_detail self
 
 /-- [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::ForwardError> for up_streamer_core::forwarding::ForwardError}::eq]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 219:4-221:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 178:4-180:5
     Visibility: public -/
 def forwarding.ForwardError.Insts.CoreCmpPartialEqForwardError.eq
   (self : forwarding.ForwardError) (other : forwarding.ForwardError) :
@@ -1386,7 +1448,7 @@ def forwarding.ForwardError.Insts.CoreCmpPartialEqForwardError.eq
   else ok false
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::ForwardError> for up_streamer_core::forwarding::ForwardError}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 217:0-222:1 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 176:0-181:1 -/
 @[reducible]
 def forwarding.ForwardError.Insts.CoreCmpPartialEqForwardError :
   core.cmp.PartialEq forwarding.ForwardError forwarding.ForwardError := {
@@ -1394,7 +1456,7 @@ def forwarding.ForwardError.Insts.CoreCmpPartialEqForwardError :
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::Eq for up_streamer_core::forwarding::ForwardError}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 224:0-224:27 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 183:0-183:27 -/
 @[reducible]
 def forwarding.ForwardError.Insts.CoreCmpEq : core.cmp.Eq
   forwarding.ForwardError := {
@@ -1402,14 +1464,14 @@ def forwarding.ForwardError.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardReport}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 228:15-228:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 187:15-187:20
     Visibility: public -/
 def forwarding.ForwardReport.Insts.CoreCloneClone.clone
   (self : forwarding.ForwardReport) : Result forwarding.ForwardReport := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardReport}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 228:15-228:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 187:15-187:20 -/
 @[reducible]
 def forwarding.ForwardReport.Insts.CoreCloneClone : core.clone.Clone
   forwarding.ForwardReport := {
@@ -1417,7 +1479,7 @@ def forwarding.ForwardReport.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::ForwardReport}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 228:9-228:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 187:9-187:13 -/
 @[reducible]
 def forwarding.ForwardReport.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.ForwardReport := {
@@ -1425,7 +1487,7 @@ def forwarding.ForwardReport.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardReport}::failure_status]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 257:4-263:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 216:4-222:5
     Visibility: public -/
 def forwarding.ForwardReport.impl.failure_status
   (self : forwarding.ForwardReport) :
@@ -1438,7 +1500,7 @@ def forwarding.ForwardReport.impl.failure_status
     up_core.status.RefusalCode.impl.from_code up_core.status.UCode.Unavailable
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardDisposition}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 268:15-268:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 227:15-227:20
     Visibility: public -/
 def forwarding.ForwardDisposition.Insts.CoreCloneClone.clone
   (self : forwarding.ForwardDisposition) :
@@ -1447,7 +1509,7 @@ def forwarding.ForwardDisposition.Insts.CoreCloneClone.clone
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardDisposition}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 268:15-268:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 227:15-227:20 -/
 @[reducible]
 def forwarding.ForwardDisposition.Insts.CoreCloneClone : core.clone.Clone
   forwarding.ForwardDisposition := {
@@ -1455,7 +1517,7 @@ def forwarding.ForwardDisposition.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::ForwardDisposition}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 268:9-268:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 227:9-227:13 -/
 @[reducible]
 def forwarding.ForwardDisposition.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.ForwardDisposition := {
@@ -1463,7 +1525,7 @@ def forwarding.ForwardDisposition.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::ForwardDisposition> for up_streamer_core::forwarding::ForwardDisposition}::eq]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 281:4-288:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 240:4-247:5
     Visibility: public -/
 def forwarding.ForwardDisposition.Insts.CoreCmpPartialEqForwardDisposition.eq
   (self : forwarding.ForwardDisposition)
@@ -1486,7 +1548,7 @@ def forwarding.ForwardDisposition.Insts.CoreCmpPartialEqForwardDisposition.eq
       else ok false
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::ForwardDisposition> for up_streamer_core::forwarding::ForwardDisposition}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 280:0-289:1 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 239:0-248:1 -/
 @[reducible]
 def forwarding.ForwardDisposition.Insts.CoreCmpPartialEqForwardDisposition :
   core.cmp.PartialEq forwarding.ForwardDisposition
@@ -1496,7 +1558,7 @@ def forwarding.ForwardDisposition.Insts.CoreCmpPartialEqForwardDisposition :
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::Eq for up_streamer_core::forwarding::ForwardDisposition}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 291:0-291:33 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 250:0-250:33 -/
 @[reducible]
 def forwarding.ForwardDisposition.Insts.CoreCmpEq : core.cmp.Eq
   forwarding.ForwardDisposition := {
@@ -1505,14 +1567,14 @@ def forwarding.ForwardDisposition.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::SettlementState}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 295:15-295:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 254:15-254:20
     Visibility: public -/
 def forwarding.SettlementState.Insts.CoreCloneClone.clone
   (self : forwarding.SettlementState) : Result forwarding.SettlementState := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::SettlementState}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 295:15-295:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 254:15-254:20 -/
 @[reducible]
 def forwarding.SettlementState.Insts.CoreCloneClone : core.clone.Clone
   forwarding.SettlementState := {
@@ -1520,7 +1582,7 @@ def forwarding.SettlementState.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::SettlementState}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 295:9-295:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 254:9-254:13 -/
 @[reducible]
 def forwarding.SettlementState.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.SettlementState := {
@@ -1528,7 +1590,7 @@ def forwarding.SettlementState.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::SettlementState> for up_streamer_core::forwarding::SettlementState}::eq]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 307:4-313:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 266:4-272:5
     Visibility: public -/
 def forwarding.SettlementState.Insts.CoreCmpPartialEqSettlementState.eq
   (self : forwarding.SettlementState) (other : forwarding.SettlementState) :
@@ -1552,7 +1614,7 @@ def forwarding.SettlementState.Insts.CoreCmpPartialEqSettlementState.eq
     | forwarding.SettlementState.Parked => ok true
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::PartialEq<up_streamer_core::forwarding::SettlementState> for up_streamer_core::forwarding::SettlementState}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 306:0-314:1 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 265:0-273:1 -/
 @[reducible]
 def forwarding.SettlementState.Insts.CoreCmpPartialEqSettlementState :
   core.cmp.PartialEq forwarding.SettlementState forwarding.SettlementState := {
@@ -1560,7 +1622,7 @@ def forwarding.SettlementState.Insts.CoreCmpPartialEqSettlementState :
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::cmp::Eq for up_streamer_core::forwarding::SettlementState}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 316:0-316:30 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 275:0-275:30 -/
 @[reducible]
 def forwarding.SettlementState.Insts.CoreCmpEq : core.cmp.Eq
   forwarding.SettlementState := {
@@ -1569,14 +1631,14 @@ def forwarding.SettlementState.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::AttemptKey}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 320:15-320:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 279:15-279:20
     Visibility: public -/
 def forwarding.AttemptKey.Insts.CoreCloneClone.clone
   (self : forwarding.AttemptKey) : Result forwarding.AttemptKey := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::AttemptKey}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 320:15-320:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 279:15-279:20 -/
 @[reducible]
 def forwarding.AttemptKey.Insts.CoreCloneClone : core.clone.Clone
   forwarding.AttemptKey := {
@@ -1584,7 +1646,7 @@ def forwarding.AttemptKey.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::AttemptKey}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 320:9-320:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 279:9-279:13 -/
 @[reducible]
 def forwarding.AttemptKey.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.AttemptKey := {
@@ -1592,14 +1654,14 @@ def forwarding.AttemptKey.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardAttempt}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 333:15-333:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 292:15-292:20
     Visibility: public -/
 def forwarding.ForwardAttempt.Insts.CoreCloneClone.clone
   (self : forwarding.ForwardAttempt) : Result forwarding.ForwardAttempt := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::ForwardAttempt}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 333:15-333:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 292:15-292:20 -/
 @[reducible]
 def forwarding.ForwardAttempt.Insts.CoreCloneClone : core.clone.Clone
   forwarding.ForwardAttempt := {
@@ -1607,7 +1669,7 @@ def forwarding.ForwardAttempt.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::ForwardAttempt}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 333:9-333:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 292:9-292:13 -/
 @[reducible]
 def forwarding.ForwardAttempt.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.ForwardAttempt := {
@@ -1632,7 +1694,7 @@ def routing.ForwardRoute.impl.id
   ok self.descriptor.id
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::ForwardAttempt}::plan]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 344:4-364:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 303:4-323:5
     Visibility: public -/
 def forwarding.ForwardAttempt.impl.plan
   {M : Std.Usize} {E : Std.Usize} (route : routing.ForwardRoute M E)
@@ -1650,14 +1712,14 @@ def forwarding.ForwardAttempt.impl.plan
     else ok { loan := (some { route := i, ordinal, attempt }), copies := 0#u8 }
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::FailedSubmit}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 369:15-369:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 328:15-328:20
     Visibility: public -/
 def forwarding.FailedSubmit.Insts.CoreCloneClone.clone
   (self : forwarding.FailedSubmit) : Result forwarding.FailedSubmit := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::FailedSubmit}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 369:15-369:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 328:15-328:20 -/
 @[reducible]
 def forwarding.FailedSubmit.Insts.CoreCloneClone : core.clone.Clone
   forwarding.FailedSubmit := {
@@ -1665,7 +1727,7 @@ def forwarding.FailedSubmit.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::FailedSubmit}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 369:9-369:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 328:9-328:13 -/
 @[reducible]
 def forwarding.FailedSubmit.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.FailedSubmit := {
@@ -1689,7 +1751,7 @@ def routing.ForwardRoute.impl.transient
   ok self.descriptor.retry.transient
 
 /-- [up_streamer_core::forwarding::retry_disposition]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 384:0-405:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 343:0-364:1
     Visibility: public -/
 def forwarding.retry_disposition
   {M : Std.Usize} {E : Std.Usize} (route : routing.ForwardRoute M E)
@@ -1723,7 +1785,7 @@ def forwarding.retry_disposition
       submit.status))
 
 /-- [up_streamer_core::forwarding::failure_disposition]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 409:0-427:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 368:0-386:1
     Visibility: public -/
 def forwarding.failure_disposition
   {M : Std.Usize} {E : Std.Usize} (route : routing.ForwardRoute M E)
@@ -1743,7 +1805,7 @@ def forwarding.failure_disposition
     ok (forwarding.ForwardDisposition.Discard cause)
 
 /-- [up_streamer_core::forwarding::victim_cause]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 431:0-443:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 390:0-402:1
     Visibility: public -/
 def forwarding.victim_cause
   (victim : carrier.OpaqueCarrier) (gate : routing.RouteGate)
@@ -1759,19 +1821,19 @@ def forwarding.victim_cause
   | core.result.Result.Err cause => ok cause
 
 /-- [up_streamer_core::forwarding::TALLY_MAX]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 447:0-447:37 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 406:0-406:48 -/
 @[global_simps, irreducible]
 def forwarding.TALLY_MAX : Std.U32 := 4294967295#u32
 
 /-- [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::LossTally}::clone]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 451:15-451:20
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 410:15-410:20
     Visibility: public -/
 def forwarding.LossTally.Insts.CoreCloneClone.clone
   (self : forwarding.LossTally) : Result forwarding.LossTally := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::clone::Clone for up_streamer_core::forwarding::LossTally}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 451:15-451:20 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 410:15-410:20 -/
 @[reducible]
 def forwarding.LossTally.Insts.CoreCloneClone : core.clone.Clone
   forwarding.LossTally := {
@@ -1779,7 +1841,7 @@ def forwarding.LossTally.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::marker::Copy for up_streamer_core::forwarding::LossTally}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 451:9-451:13 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 410:9-410:13 -/
 @[reducible]
 def forwarding.LossTally.Insts.CoreMarkerCopy : core.marker.Copy
   forwarding.LossTally := {
@@ -1787,13 +1849,13 @@ def forwarding.LossTally.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [up_streamer_core::forwarding::ZERO_TALLY]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 458:0-461:2 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 417:0-420:2 -/
 @[global_simps, irreducible]
 def forwarding.ZERO_TALLY : forwarding.LossTally :=
   { total := 0#u32, saturated := false }
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossTally}::bumped]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 464:4-476:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 423:4-435:5 -/
 def forwarding.LossTally.impl.bumped
   (self : forwarding.LossTally) : Result forwarding.LossTally := do
   if self.total = forwarding.TALLY_MAX
@@ -1803,7 +1865,7 @@ def forwarding.LossTally.impl.bumped
     ok { self with total := i }
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::new]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 513:4-531:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 472:4-490:5
     Visibility: public -/
 def forwarding.LossCounters.impl.new
   (filter : Option Std.U32) : Result forwarding.LossCounters := do
@@ -1827,7 +1889,7 @@ def forwarding.LossCounters.impl.new
     }
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::binds]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 534:4-536:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 493:4-495:5 -/
 def forwarding.LossCounters.impl.binds
   (self : forwarding.LossCounters) (filter : Std.U32) : Result Bool := do
   match self.filter with
@@ -1837,7 +1899,7 @@ def forwarding.LossCounters.impl.binds
                   else ok false
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::covers]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 541:4-546:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 500:4-505:5
     Visibility: public -/
 def forwarding.LossCounters.impl.covers
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
@@ -1863,7 +1925,7 @@ def forwarding.LossCounters.impl.covers
   | forwarding.ForwardError.GatedFailed _ => ok true
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record_send]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 645:4-654:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 604:4-613:5 -/
 def forwarding.LossCounters.impl.record_send
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Bool × forwarding.LossCounters)
@@ -1895,7 +1957,7 @@ def forwarding.LossCounters.impl.record_send
     ok (true, { self with failed := lt })
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record_envelope]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 633:4-641:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 592:4-600:5 -/
 def forwarding.LossCounters.impl.record_envelope
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Bool × forwarding.LossCounters)
@@ -1925,7 +1987,7 @@ def forwarding.LossCounters.impl.record_envelope
   | forwarding.ForwardError.GatedFailed _ => ok (false, self)
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record_content]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 617:4-630:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 576:4-589:5 -/
 def forwarding.LossCounters.impl.record_content
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Bool × forwarding.LossCounters)
@@ -1959,7 +2021,7 @@ def forwarding.LossCounters.impl.record_content
   | forwarding.ForwardError.GatedFailed _ => ok (false, self)
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record_admission]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 606:4-614:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 565:4-573:5 -/
 def forwarding.LossCounters.impl.record_admission
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Bool × forwarding.LossCounters)
@@ -1989,7 +2051,7 @@ def forwarding.LossCounters.impl.record_admission
   | forwarding.ForwardError.GatedFailed _ => ok (false, self)
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record_ingress]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 595:4-603:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 554:4-562:5 -/
 def forwarding.LossCounters.impl.record_ingress
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Bool × forwarding.LossCounters)
@@ -2019,7 +2081,7 @@ def forwarding.LossCounters.impl.record_ingress
   | forwarding.ForwardError.GatedFailed _ => ok (false, self)
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::record]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 578:4-592:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 537:4-551:5
     Visibility: public -/
 def forwarding.LossCounters.impl.record
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
@@ -2046,7 +2108,7 @@ def forwarding.LossCounters.impl.record
         else forwarding.LossCounters.impl.record_send self4 cause
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally_send]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 722:4-730:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 681:4-689:5 -/
 def forwarding.LossCounters.impl.tally_send
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result forwarding.LossTally
@@ -2070,7 +2132,7 @@ def forwarding.LossCounters.impl.tally_send
   | forwarding.ForwardError.GatedFailed _ => ok self.failed
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally_envelope]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 710:4-717:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 669:4-676:5 -/
 def forwarding.LossCounters.impl.tally_envelope
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Option forwarding.LossTally)
@@ -2094,7 +2156,7 @@ def forwarding.LossCounters.impl.tally_envelope
   | forwarding.ForwardError.GatedFailed _ => ok none
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally_content]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 696:4-707:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 655:4-666:5 -/
 def forwarding.LossCounters.impl.tally_content
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Option forwarding.LossTally)
@@ -2122,7 +2184,7 @@ def forwarding.LossCounters.impl.tally_content
   | forwarding.ForwardError.GatedFailed _ => ok none
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally_admission]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 686:4-693:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 645:4-652:5 -/
 def forwarding.LossCounters.impl.tally_admission
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Option forwarding.LossTally)
@@ -2146,7 +2208,7 @@ def forwarding.LossCounters.impl.tally_admission
   | forwarding.ForwardError.GatedFailed _ => ok none
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally_ingress]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 676:4-683:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 635:4-642:5 -/
 def forwarding.LossCounters.impl.tally_ingress
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result (Option forwarding.LossTally)
@@ -2170,7 +2232,7 @@ def forwarding.LossCounters.impl.tally_ingress
   | forwarding.ForwardError.GatedFailed _ => ok none
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::tally]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 659:4-673:5 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 618:4-632:5 -/
 def forwarding.LossCounters.impl.tally
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
   Result forwarding.LossTally
@@ -2193,7 +2255,7 @@ def forwarding.LossCounters.impl.tally
   | some found => ok found
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::count]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 734:4-736:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 693:4-695:5
     Visibility: public -/
 def forwarding.LossCounters.impl.count
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
@@ -2203,7 +2265,7 @@ def forwarding.LossCounters.impl.count
   ok lt.total
 
 /-- [up_streamer_core::forwarding::{up_streamer_core::forwarding::LossCounters}::has_overflowed]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 740:4-742:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 699:4-701:5
     Visibility: public -/
 def forwarding.LossCounters.impl.has_overflowed
   (self : forwarding.LossCounters) (cause : forwarding.ForwardError) :
@@ -2213,14 +2275,14 @@ def forwarding.LossCounters.impl.has_overflowed
   ok lt.saturated
 
 /-- [up_streamer_core::forwarding::{impl core::default::Default for up_streamer_core::forwarding::LossCounters}::default]:
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 746:4-748:5
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 705:4-707:5
     Visibility: public -/
 def forwarding.LossCounters.Insts.CoreDefaultDefault.default
   : Result forwarding.LossCounters := do
   forwarding.LossCounters.impl.new none
 
 /-- Trait implementation: [up_streamer_core::forwarding::{impl core::default::Default for up_streamer_core::forwarding::LossCounters}]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 745:0-749:1 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 704:0-708:1 -/
 @[reducible]
 def forwarding.LossCounters.Insts.CoreDefaultDefault : core.default.Default
   forwarding.LossCounters := {
@@ -3516,7 +3578,7 @@ def slots.SlotLedger.impl.new
   ok { slots := a }
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::new]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 553:4-573:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 554:4-575:5 -/
 def routing.RouteLane.impl.new
   (S : Std.Usize) (R : Std.Usize) {M : Std.Usize} {E : Std.Usize}
   (route : routing.ForwardRoute M E) :
@@ -3553,12 +3615,13 @@ def routing.RouteLane.impl.new
           slots := sl,
           closure := none,
           losses := lc,
-          next := 0#u64
+          next := 0#u64,
+          internal_fault := false
         })
     | core.result.Result.Err error => ok (core.result.Result.Err error)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::gate]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 575:4-580:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 577:4-582:5 -/
 def routing.RouteLane.impl.gate
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) :
@@ -3669,35 +3732,46 @@ def slots.SlotLedger.impl.replace
       ok (true, { slots := a })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::refuse]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 584:4-594:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 587:4-605:5 -/
 def routing.RouteLane.impl.refuse
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (ordinal : Std.U64)
   (cause : forwarding.ForwardError) :
   Result (routing.RouteAdmission × (routing.RouteLane S R M E))
   := do
-  let (_, lc) ← forwarding.LossCounters.impl.record self.losses cause
-  let (_, sl) ←
+  let (b, sl) ←
     slots.SlotLedger.impl.replace self.slots slots.ForwardSlot.Vacant
       (slots.ForwardSlot.Discarded ordinal)
-  let i ← routing.ForwardRoute.impl.id self.route
-  ok (routing.RouteAdmission.Refused i ordinal cause,
-    { self with slots := sl, losses := lc })
+  if b
+  then
+    let (b1, lc) ← forwarding.LossCounters.impl.record self.losses cause
+    let b2 ← if b1
+               then ok self.internal_fault
+               else ok true
+    let i ← routing.ForwardRoute.impl.id self.route
+    ok (routing.RouteAdmission.Refused i ordinal cause,
+      { self with slots := sl, losses := lc, internal_fault := b2 })
+  else
+    let i ← routing.ForwardRoute.impl.id self.route
+    ok (routing.RouteAdmission.Deferred i,
+      { self with slots := sl, internal_fault := true })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::go_live]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 597:4-601:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 609:4-617:5 -/
 def routing.RouteLane.impl.go_live
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (ordinal : Std.U64) :
-  Result (routing.RouteLane S R M E)
+  Result (Bool × (routing.RouteLane S R M E))
   := do
-  let (_, sl) ←
+  let (taken, sl) ←
     slots.SlotLedger.impl.replace self.slots slots.ForwardSlot.Vacant
       (slots.ForwardSlot.Live ordinal)
-  ok { self with slots := sl }
+  if taken
+  then ok (taken, { self with slots := sl })
+  else ok (taken, { self with slots := sl, internal_fault := true })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::evict]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 605:4-639:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 621:4-682:5 -/
 def routing.RouteLane.impl.evict
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (frame : carrier.OpaqueCarrier)
@@ -3714,27 +3788,68 @@ def routing.RouteLane.impl.evict
     let o1 ← queue.ForwardQueue.impl.carrier self.reservations victim
     match o1 with
     | none =>
-      routing.RouteLane.impl.refuse self ordinal forwarding.ForwardError.Full
+      routing.RouteLane.impl.refuse { self with internal_fault := true }
+        ordinal forwarding.ForwardError.Full
     | some held =>
       let cause ← forwarding.victim_cause held gate wall
-      let (_, fq) ← queue.ForwardQueue.impl.remove self.reservations victim
-      let (_, sl) ←
+      let (b, sl) ←
         slots.SlotLedger.impl.replace self.slots (slots.ForwardSlot.Live
           victim) (slots.ForwardSlot.Discarded victim)
-      let (_, lc) ← forwarding.LossCounters.impl.record self.losses cause
-      let (r, fq1) ← queue.ForwardQueue.impl.park fq ordinal frame
-      match r with
-      | core.result.Result.Ok _ =>
-        let self1 ←
-          routing.RouteLane.impl.go_live
-            { self with reservations := fq1, slots := sl, losses := lc }
-            ordinal
-        let i ← routing.ForwardRoute.impl.id self1.route
-        ok (routing.RouteAdmission.Evicted i ordinal placement victim cause,
-          self1)
-      | core.result.Result.Err _ =>
+      if b
+      then
+        let (r, fq) ← queue.ForwardQueue.impl.remove self.reservations victim
+        match r with
+        | core.result.Result.Ok _ =>
+          let (b1, lc) ←
+            forwarding.LossCounters.impl.record self.losses cause
+          let b2 ← if b1
+                     then ok self.internal_fault
+                     else ok true
+          let (r1, fq1) ← queue.ForwardQueue.impl.park fq ordinal frame
+          match r1 with
+          | core.result.Result.Ok _ =>
+            let (b3, self1) ←
+              routing.RouteLane.impl.go_live
+                {
+                  self
+                    with
+                    reservations := fq1,
+                    slots := sl,
+                    losses := lc,
+                    internal_fault := b2
+                } ordinal
+            if b3
+            then
+              let i ← routing.ForwardRoute.impl.id self1.route
+              ok (routing.RouteAdmission.Evicted i ordinal placement victim
+                cause, self1)
+            else
+              let (r2, fq2) ←
+                queue.ForwardQueue.impl.remove self1.reservations ordinal
+              let b4 ←
+                match r2 with
+                | core.result.Result.Ok _ => ok self1.internal_fault
+                | core.result.Result.Err _ => ok true
+              let i ← routing.ForwardRoute.impl.id self1.route
+              ok (routing.RouteAdmission.Deferred i,
+                { self1 with reservations := fq2, internal_fault := b4 })
+          | core.result.Result.Err _ =>
+            routing.RouteLane.impl.refuse
+              {
+                self
+                  with
+                  reservations := fq1,
+                  slots := sl,
+                  losses := lc,
+                  internal_fault := true
+              } ordinal forwarding.ForwardError.Full
+        | core.result.Result.Err _ =>
+          routing.RouteLane.impl.refuse
+            { self with reservations := fq, slots := sl, internal_fault := true
+            } ordinal forwarding.ForwardError.Full
+      else
         routing.RouteLane.impl.refuse
-          { self with reservations := fq1, slots := sl, losses := lc } ordinal
+          { self with slots := sl, internal_fault := true } ordinal
           forwarding.ForwardError.Full
 
 /-- [up_streamer_core::slots::counts]:
@@ -3799,7 +3914,7 @@ def slots.SlotLedger.impl.count
   slots.SlotLedger.impl.count_loop self tally 0#usize 0#usize
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::ingest]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 641:4-684:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 684:4-736:5 -/
 def routing.RouteLane.impl.ingest
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (frame : carrier.OpaqueCarrier)
@@ -3838,11 +3953,23 @@ def routing.RouteLane.impl.ingest
               queue.ForwardQueue.impl.park self.reservations self.next frame
             match r1 with
             | core.result.Result.Ok _ =>
-              let self1 ←
+              let (b2, self1) ←
                 routing.RouteLane.impl.go_live
                   { self with reservations := fq, next := i1 } self.next
-              ok (routing.RouteAdmission.Parked route self.next placement,
-                self1)
+              if b2
+              then
+                ok (routing.RouteAdmission.Parked route self.next placement,
+                  self1)
+              else
+                let (r2, fq1) ←
+                  queue.ForwardQueue.impl.remove self1.reservations self.next
+                match r2 with
+                | core.result.Result.Ok _ =>
+                  ok (routing.RouteAdmission.Deferred route,
+                    { self1 with reservations := fq1 })
+                | core.result.Result.Err _ =>
+                  ok (routing.RouteAdmission.Deferred route,
+                    { self1 with reservations := fq1, internal_fault := true })
             | core.result.Result.Err _ =>
               match self.route.descriptor.queue.overflow with
               | config.OverflowStrategy.Newest =>
@@ -3873,16 +4000,19 @@ def routing.RouteLane.impl.ingest
                       next := i1
                   } self.next forwarding.ForwardError.Full
           else
-            let self1 ←
+            let (b2, self1) ←
               routing.RouteLane.impl.go_live { self with next := i1 } self.next
-            ok (routing.RouteAdmission.Admitted route self.next placement,
-              self1)
+            if b2
+            then
+              ok (routing.RouteAdmission.Admitted route self.next placement,
+                self1)
+            else ok (routing.RouteAdmission.Deferred route, self1)
         | core.result.Result.Err cause =>
           routing.RouteLane.impl.refuse { self with next := i1 } self.next
             cause
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::forwarded]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 686:4-696:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 738:4-751:5 -/
 def routing.RouteLane.impl.forwarded
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (ordinal : Std.U64) :
@@ -3894,15 +4024,25 @@ def routing.RouteLane.impl.forwarded
       slots.ForwardSlot.Vacant
   if b
   then
-    let (_, fq) ← queue.ForwardQueue.impl.remove self.reservations ordinal
-    ok (core.result.Result.Ok (),
-      { self with reservations := fq, slots := sl })
+    let (r, fq) ← queue.ForwardQueue.impl.remove self.reservations ordinal
+    match r with
+    | core.result.Result.Ok _ =>
+      ok (core.result.Result.Ok (),
+        { self with reservations := fq, slots := sl })
+    | core.result.Result.Err qe =>
+      match qe with
+      | queue.QueueError.Full =>
+        ok (core.result.Result.Ok (),
+          { self with reservations := fq, slots := sl, internal_fault := true })
+      | queue.QueueError.NotRetained =>
+        ok (core.result.Result.Ok (),
+          { self with reservations := fq, slots := sl })
   else
     ok (core.result.Result.Err routing.RouteError.NotLive,
       { self with slots := sl })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::discard]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 698:4-712:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 753:4-772:5 -/
 def routing.RouteLane.impl.discard
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (ordinal : Std.U64)
@@ -3918,17 +4058,46 @@ def routing.RouteLane.impl.discard
         (slots.ForwardSlot.Discarded ordinal)
     if b1
     then
-      let (_, fq) ← queue.ForwardQueue.impl.remove self.reservations ordinal
-      let (_, lc) ← forwarding.LossCounters.impl.record self.losses cause
-      ok (core.result.Result.Ok (),
-        { self with reservations := fq, slots := sl, losses := lc })
+      let (r, fq) ← queue.ForwardQueue.impl.remove self.reservations ordinal
+      let (fq1, sl1, b2) ←
+        match r with
+        | core.result.Result.Ok _ => ok (fq, sl, self.internal_fault)
+        | core.result.Result.Err qe =>
+          do
+          let b3 ←
+            match qe with
+            | queue.QueueError.Full => ok true
+            | queue.QueueError.NotRetained => ok self.internal_fault
+          ok (fq, sl, b3)
+      let (b3, lc) ← forwarding.LossCounters.impl.record self.losses cause
+      if b3
+      then
+        ok (core.result.Result.Ok (),
+          {
+            self
+              with
+              reservations := fq1,
+              slots := sl1,
+              losses := lc,
+              internal_fault := b2
+          })
+      else
+        ok (core.result.Result.Ok (),
+          {
+            self
+              with
+              reservations := fq1,
+              slots := sl1,
+              losses := lc,
+              internal_fault := true
+          })
     else
       ok (core.result.Result.Err routing.RouteError.NotLive,
         { self with slots := sl })
   else ok (core.result.Result.Err routing.RouteError.ForeignCause, self)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::release]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 714:4-723:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 774:4-783:5 -/
 def routing.RouteLane.impl.release
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (ordinal : Std.U64) :
@@ -3945,7 +4114,7 @@ def routing.RouteLane.impl.release
       { self with slots := sl })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::RouteLane<S, R, M, E>}::close]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 725:4-736:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 785:4-796:5 -/
 def routing.RouteLane.impl.close
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (self : routing.RouteLane S R M E) (closure : routing.RouteClosure) :
@@ -3963,14 +4132,14 @@ def routing.RouteLane.impl.close
   else ok (core.result.Result.Err routing.RouteError.UndeclaredClosure, self)
 
 /-- [up_streamer_core::routing::{impl core::clone::Clone for up_streamer_core::routing::LaneKey}::clone]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 740:15-740:20
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 800:15-800:20
     Visibility: public -/
 def routing.LaneKey.Insts.CoreCloneClone.clone
   (self : routing.LaneKey) : Result routing.LaneKey := do
   ok self
 
 /-- Trait implementation: [up_streamer_core::routing::{impl core::clone::Clone for up_streamer_core::routing::LaneKey}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 740:15-740:20 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 800:15-800:20 -/
 @[reducible]
 def routing.LaneKey.Insts.CoreCloneClone : core.clone.Clone routing.LaneKey
   := {
@@ -3978,7 +4147,7 @@ def routing.LaneKey.Insts.CoreCloneClone : core.clone.Clone routing.LaneKey
 }
 
 /-- Trait implementation: [up_streamer_core::routing::{impl core::marker::Copy for up_streamer_core::routing::LaneKey}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 740:9-740:13 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 800:9-800:13 -/
 @[reducible]
 def routing.LaneKey.Insts.CoreMarkerCopy : core.marker.Copy routing.LaneKey
   := {
@@ -3986,7 +4155,7 @@ def routing.LaneKey.Insts.CoreMarkerCopy : core.marker.Copy routing.LaneKey
 }
 
 /-- [up_streamer_core::routing::lane_matches]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 756:0-768:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 816:0-828:1 -/
 def routing.lane_matches
   {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E : Std.Usize}
   (lane : Option (routing.RouteLane S R M E)) (key : routing.LaneKey) :
@@ -4006,7 +4175,7 @@ def routing.lane_matches
     | routing.LaneKey.Free => ok false
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{impl core::ops::function::FnMut<(usize,), core::option::Option<up_streamer_core::routing::RouteLane<S, R, M, E>>> for up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}<N, S, R, M, E>}::call_mut]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 777:40-777:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 837:40-837:48 -/
 def
   routing.LaneTable.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOptionRouteLane.call_mut
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4018,7 +4187,7 @@ def
   ok (none, c)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{impl core::ops::function::FnOnce<(usize,), core::option::Option<up_streamer_core::routing::RouteLane<S, R, M, E>>> for up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}<N, S, R, M, E>}::call_once]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 777:40-777:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 837:40-837:48 -/
 def
   routing.LaneTable.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionRouteLane.call_once
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4031,7 +4200,7 @@ def
   ok o
 
 /-- Trait implementation: [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{impl core::ops::function::FnOnce<(usize,), core::option::Option<up_streamer_core::routing::RouteLane<S, R, M, E>>> for up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}<N, S, R, M, E>}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 777:40-777:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 837:40-837:48 -/
 @[reducible]
 def
   routing.LaneTable.new.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionRouteLane
@@ -4043,7 +4212,7 @@ def
 }
 
 /-- Trait implementation: [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{impl core::ops::function::FnMut<(usize,), core::option::Option<up_streamer_core::routing::RouteLane<S, R, M, E>>> for up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}<N, S, R, M, E>}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 777:40-777:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 837:40-837:48 -/
 @[reducible]
 def
   routing.LaneTable.new.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOptionRouteLane
@@ -4058,7 +4227,7 @@ def
 }
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 775:4-779:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 835:4-839:5 -/
 def routing.LaneTable.impl.new
   (N : Std.Usize) (S : Std.Usize) (R : Std.Usize) (M : Std.Usize) (E :
   Std.Usize) :
@@ -4071,7 +4240,7 @@ def routing.LaneTable.impl.new
   ok { lanes := a }
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::find]: loop body 0:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 784:8-792:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 844:8-852:5 -/
 @[rust_loop_body]
 def routing.LaneTable.impl.find_loop.body
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4099,7 +4268,7 @@ def routing.LaneTable.impl.find_loop.body
   else ok (done none)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::find]: loop 0:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 784:8-792:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 844:8-852:5 -/
 @[rust_loop]
 def routing.LaneTable.impl.find_loop
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4112,7 +4281,7 @@ def routing.LaneTable.impl.find_loop
     index
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::find]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 782:4-792:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 842:4-852:5 -/
 @[reducible]
 def routing.LaneTable.impl.find
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4122,7 +4291,7 @@ def routing.LaneTable.impl.find
   routing.LaneTable.impl.find_loop self key 0#usize
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::lane]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 794:4-802:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 854:4-862:5 -/
 def routing.LaneTable.impl.lane
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
   Std.Usize} (self : routing.LaneTable N S R M E) (key : routing.LaneKey) :
@@ -4143,7 +4312,7 @@ def routing.LaneTable.impl.lane
                  | some _ => ok o2
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::lane_mut]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 804:4-812:5 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 864:4-872:5 -/
 def routing.LaneTable.impl.lane_mut
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
   Std.Usize} (self : routing.LaneTable N S R M E) (key : routing.LaneKey) :
@@ -4188,7 +4357,7 @@ def routing.LaneTable.impl.lane_mut
         ok (o2, back)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::ValidatedStreamerConfig<N, S, R, M, E>}::new]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 852:4-856:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 912:4-916:5
     Visibility: public -/
 def routing.ValidatedStreamerConfig.impl.new
   (N : Std.Usize) (S : Std.Usize) (R : Std.Usize) (M : Std.Usize) (E :
@@ -4199,7 +4368,7 @@ def routing.ValidatedStreamerConfig.impl.new
   ok { table := lt }
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::ValidatedStreamerConfig<N, S, R, M, E>}::add_route]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 864:4-893:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 924:4-953:5
     Visibility: public -/
 def routing.ValidatedStreamerConfig.impl.add_route
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4258,7 +4427,7 @@ def routing.ValidatedStreamerConfig.impl.add_route
   | core.result.Result.Err error => ok (core.result.Result.Err error, self)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::ValidatedStreamerConfig<N, S, R, M, E>}::route]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 897:4-902:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 957:4-962:5
     Visibility: public -/
 def routing.ValidatedStreamerConfig.impl.route
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4272,17 +4441,17 @@ def routing.ValidatedStreamerConfig.impl.route
   | some lane => ok (some lane.route)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::new]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 951:4-956:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1011:4-1016:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.new
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
   Std.Usize} (deployment : routing.ValidatedStreamerConfig N S R M E) :
   Result (routing.UStreamerKernel N S R M E)
   := do
-  ok { table := deployment.table, unreserved_total := 0#u32 }
+  ok { table := deployment.table, unreserved := forwarding.ZERO_TALLY }
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::route_for]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 960:4-965:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1020:4-1025:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.route_for
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4299,7 +4468,7 @@ def routing.UStreamerKernel.impl.route_for
     ok (some i1)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::ingest]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 975:4-988:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1035:4-1048:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.ingest
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4313,17 +4482,16 @@ def routing.UStreamerKernel.impl.ingest
     routing.LaneTable.impl.lane_mut self.table (routing.LaneKey.Source i)
   match o with
   | none =>
-    let i1 ← lift (core.num.U32.saturating_add self.unreserved_total 1#u32)
-    let lt := lane_mut_back none
-    ok (routing.RouteAdmission.Unreserved,
-      { table := lt, unreserved_total := i1 })
+    let lt ← forwarding.LossTally.impl.bumped self.unreserved
+    let lt1 := lane_mut_back none
+    ok (routing.RouteAdmission.Unreserved, { table := lt1, unreserved := lt })
   | some lane =>
     let (ra, lane1) ← routing.RouteLane.impl.ingest lane frame capacity wall
     let lt := lane_mut_back (some lane1)
     ok (ra, { self with table := lt })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::close]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 996:4-1001:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1056:4-1061:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.close
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4345,7 +4513,7 @@ def routing.UStreamerKernel.impl.close
     ok (r, { self with table := lt })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::forwarded]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1009:4-1014:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1069:4-1074:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.forwarded
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4367,7 +4535,7 @@ def routing.UStreamerKernel.impl.forwarded
     ok (r, { self with table := lt })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::discard]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1023:4-1033:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1083:4-1093:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.discard
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4389,7 +4557,7 @@ def routing.UStreamerKernel.impl.discard
     ok (r, { self with table := lt })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::release]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1042:4-1047:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1102:4-1107:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.release
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4411,17 +4579,40 @@ def routing.UStreamerKernel.impl.release
     ok (r, { self with table := lt })
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::unreserved]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1051:4-1053:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1111:4-1113:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.unreserved
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
   Std.Usize} (self : routing.UStreamerKernel N S R M E) :
   Result Std.U32
   := do
-  ok self.unreserved_total
+  ok self.unreserved.total
+
+/-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::unreserved_has_overflowed]:
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1118:4-1120:5
+    Visibility: public -/
+def routing.UStreamerKernel.impl.unreserved_has_overflowed
+  {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
+  Std.Usize} (self : routing.UStreamerKernel N S R M E) :
+  Result Bool
+  := do
+  ok self.unreserved.saturated
+
+/-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::has_internal_fault]:
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1128:4-1133:5
+    Visibility: public -/
+def routing.UStreamerKernel.impl.has_internal_fault
+  {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
+  Std.Usize} (self : routing.UStreamerKernel N S R M E) (route : Std.U32) :
+  Result (core.result.Result Bool routing.RouteError)
+  := do
+  let o ← routing.LaneTable.impl.lane self.table (routing.LaneKey.Id route)
+  match o with
+  | none => ok (core.result.Result.Err routing.RouteError.UnknownRoute)
+  | some lane => ok (core.result.Result.Ok lane.internal_fault)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::occupied]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1060:4-1065:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1140:4-1145:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.occupied
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4436,7 +4627,7 @@ def routing.UStreamerKernel.impl.occupied
     ok (core.result.Result.Ok i)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::awaiting_release]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1072:4-1077:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1152:4-1157:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.awaiting_release
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4451,7 +4642,7 @@ def routing.UStreamerKernel.impl.awaiting_release
     ok (core.result.Result.Ok i)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::gate]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1084:4-1089:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1164:4-1169:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.gate
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4466,7 +4657,7 @@ def routing.UStreamerKernel.impl.gate
     ok (core.result.Result.Ok rg)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::closure]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1096:4-1101:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1176:4-1181:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.closure
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4479,7 +4670,7 @@ def routing.UStreamerKernel.impl.closure
   | some lane => ok (core.result.Result.Ok lane.closure)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::losses]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1108:4-1113:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1188:4-1193:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.losses
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
@@ -4492,7 +4683,7 @@ def routing.UStreamerKernel.impl.losses
   | some lane => ok (core.result.Result.Ok lane.losses)
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::UStreamerKernel<N, S, R, M, E>}::retained]:
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1120:4-1125:5
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1200:4-1205:5
     Visibility: public -/
 def routing.UStreamerKernel.impl.retained
   {N : Std.Usize} {S : Std.Usize} {R : Std.Usize} {M : Std.Usize} {E :
