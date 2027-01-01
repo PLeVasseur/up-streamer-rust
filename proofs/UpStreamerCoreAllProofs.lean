@@ -9,5 +9,5 @@ Imports every proof module (`Common`, `Loops`, `Carrier`, `Forwarding`, `Queue`,
 `Routing`, `Watchdog`, `Accounting`, `Lane`, `Ingest`, `Table`, `Kernel`, `Headline`,
 `Instances`) and `Witness` (concrete non-vacuity witnesses for every public operation).
 
-The specification is `up-spec-lean4` `v0.12.0` (`6cf520378b293f505533ab382689bcccaa2a30d8`).
+The specification is `up-spec-lean4` `v0.12.1` (`ef16835a8a83b422f54e35fefe436079d826e693`).
 -/

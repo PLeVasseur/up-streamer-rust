@@ -237,6 +237,28 @@ jobs:
               lake check --from-export="$export_ndjson" --paranoid --inadvisably-no-sandbox
           )
 
+      - name: Build Lean DRT oracle and run Rust-vs-Lean DRT cross-check
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.88.0 --profile minimal \
+            --component rustfmt --component clippy
+
+          (
+            cd repo/proofs
+            env -u MIMALLOC_PURGE_DELAY -u LEAN_CC -u LEAN_AR -u LEAN_SYSROOT \
+              -u LAKE_OVERRIDE_LEAN -u LEAN \
+              lake --no-cache --wfail build up-streamer-drt
+          )
+
+          drt_manifest="repo/verification/diagnostics/drt/Cargo.toml"
+          drt_bin="$(cd repo/proofs && pwd)/.lake/build/bin/up-streamer-drt"
+          cargo +1.88.0 fmt --manifest-path "$drt_manifest" --check
+          cargo +1.88.0 clippy --manifest-path "$drt_manifest" --locked --all-targets -- -D warnings
+          UP_STREAMER_DRT_BIN="$drt_bin" UP_STREAMER_DRT_REQUIRE=1 \
+            cargo +1.88.0 test --manifest-path "$drt_manifest" --locked -- --nocapture
+          cargo +1.88.0 run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
+
       - name: Record mandatory disclosures
         if: always()
         shell: bash

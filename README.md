@@ -14,12 +14,12 @@ No qualified toolchain build, ECU silicon, or safety case exists yet.
 | Path | Contents |
 |---|---|
 | `safety-core/` | Cargo workspace with `up-streamer-core`: Rust Edition 2021, MSRV 1.88, `#![no_std]`, `#![forbid(unsafe_code)]`, its own `Cargo.lock`, and `safety-core/clippy.toml`. Its only dependency is `up-core`, pinned to a full commit of `PLeVasseur/up-rust`. Opaque carrier, static routing, bounded retention, per-ordinal slot release, forwarding and worker watchdog. Every capacity (routes, forward slots, reservations, monitors, encodings) is a const generic. |
-| `proofs/` | Lean 4 refinement proofs of the Charon/Aeneas extraction of `safety-core` against the pinned `PLeVasseur/up-spec-lean4` `v0.12.0` specification, for every value of the const generics. |
-| `verification/elf/` | Bare-metal ELF audit probe (`up_audit_entry`) and QEMU smoke driver (`up_smoke`) checked across all 5 bare-metal targets via `up-elf-check`. |
-| `.github/workflows/ci.yml` | Stock Rust (`fmt`, `clippy`, `test`, `rustdoc`, `cargo deny`, 5-ISA `up-elf-check` + QEMU) and Lean (`lake --no-cache --wfail build`, `up-lean-check`, `nanoda_bin`, `lake check --from-export ... --paranoid`) CI. |
+| `proofs/` | Lean 4 refinement proofs of the Charon/Aeneas extraction of `safety-core` against the pinned `PLeVasseur/up-spec-lean4` `v0.12.1` (`ef16835a8a83b422f54e35fefe436079d826e693`) specification, for every value of the const generics, plus the standalone `up-streamer-drt` Lean 4 DRT oracle (`proofs/drt/Drt.lean`, strictly outside `UpStreamerCoreAllProofs`). |
+| `verification/` | Bare-metal ELF audit probe (`verification/elf/probe.rs`) and QEMU smoke driver (`verification/elf/smoke.rs`) checked across all 5 bare-metal targets via `up-elf-check`, and the zero-third-party-dep Rust-vs-Lean DRT diagnostic lane (`verification/diagnostics/drt/`). |
+| `.github/workflows/ci.yml` | Stock Rust (`fmt`, `clippy`, `test`, `rustdoc`, `cargo deny`, 5-ISA `up-elf-check` + QEMU) and Lean (`lake --no-cache --wfail build`, `up-lean-check`, `nanoda_bin`, `lake check --from-export ... --paranoid`, live Rust-vs-Lean DRT cross-check) CI. |
 
 ## Verification
 
 CI and local runs use stock compiler and toolchain oracles:
 - Rust: `cargo +1.88.0 fmt --check`, `cargo +1.88.0 clippy --all-targets -- -D warnings`, `cargo +1.88.0 test`, `RUSTDOCFLAGS="-D warnings" cargo +1.88.0 doc --no-deps`, `cargo deny --config deny.toml check`, and 5-ISA bare-metal `up-elf-check --qemu --stack-budget 4096` (`QEMU_EMULATED_ONLY`).
-- Lean: Charon/Aeneas extraction into `proofs/UpStreamerCore/{Types,Funs}.lean`, `lake --no-cache --wfail build` with `autoImplicit = false` and `relaxedAutoImplicit = false`, `up-lean-check proofs`, `nanoda_bin` replay (`unpermitted_axiom_hard_error: true`), and `lake check --from-export ... --paranoid`.
+- Lean: Charon/Aeneas extraction into `proofs/UpStreamerCore/{Types,Funs}.lean`, `lake --no-cache --wfail build` with `autoImplicit = false` and `relaxedAutoImplicit = false`, `up-lean-check proofs`, `nanoda_bin` replay (`unpermitted_axiom_hard_error: true`), `lake check --from-export ... --paranoid`, and live DRT (`lake --no-cache --wfail build up-streamer-drt` + `UP_STREAMER_DRT_REQUIRE=1 cargo +1.88.0 test --manifest-path verification/diagnostics/drt/Cargo.toml --locked`, 660 deterministic vectors plus comparator and live-oracle negative controls).

@@ -10,7 +10,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "up-spec-lean4"
 git = "https://github.com/PLeVasseur/up-spec-lean4"
-rev = "6cf520378b293f505533ab382689bcccaa2a30d8"
+rev = "ef16835a8a83b422f54e35fefe436079d826e693"
 
 [[require]]
 name = "aeneas"
@@ -22,3 +22,8 @@ globs = ["UpStreamerCore.+"]
 
 [[lean_lib]]
 name = "UpStreamerCoreAllProofs"
+
+[[lean_exe]]
+name = "up-streamer-drt"
+srcDir = "drt"
+root = "Drt"

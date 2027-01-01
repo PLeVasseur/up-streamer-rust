@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Standalone Rust-vs-Lean Differential Random Testing (DRT) diagnostic lane.
+# Depends only on the in-repo `up-streamer-core` safety core and its pinned `up-core` (zero third-party deps).
+[workspace]
+
+[package]
+name = "up-streamer-diag-drt"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "Deterministic Rust-vs-Lean differential random testing oracle for up-streamer-core"
+
+[dependencies]
+up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "f6e85c30465cbfe256e5b81a282293feff104f9f", default-features = false }
+up-streamer-core = { path = "../../../safety-core/crates/up-streamer-core" }
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unreachable_pub = "deny"
+unused_must_use = "deny"
+unexpected_cfgs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+ignore_without_reason = "deny"
