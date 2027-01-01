@@ -3,7 +3,7 @@
 name = "up-streamer-core"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "Opaque allocation-free uProtocol Streamer routing and forwarding kernel"
 publish = false
@@ -11,7 +11,7 @@ publish = false
 # One-way edge into the wire-format-agnostic safety core of `up-rust`, pinned to
 # a reviewed, pushed commit. `up-core` never depends on the Streamer.
 [dependencies]
-up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "f6e85c30465cbfe256e5b81a282293feff104f9f", default-features = false }
+up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "49c07c4c7a7998694c76c4c627ef936f0e1fe63a", default-features = false }
 
 # Keep every lint explicit in this crate manifest so standalone safety builds
 # stay self-contained without workspace lint inheritance.

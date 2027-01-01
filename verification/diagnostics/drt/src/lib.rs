@@ -331,7 +331,7 @@ impl Rng {
         let evidence = self.pick_evidence();
         let positive_ttl = env_ok && (source % 2 == 1);
         let ttl_ms = self.pick_ttl_ms(positive_ttl);
-        let tok_len = if env_ok && (source % 2 == 0) {
+        let tok_len = if env_ok && source.is_multiple_of(2) {
             0
         } else {
             match self.range_u64(5) {
@@ -406,7 +406,7 @@ impl FrameSpec {
     fn computed_fields(&self) -> u8 {
         let is_ser = u8::from(matches!(self.body, CarrierBody::Serialized { .. }));
         let has_tok = u8::from(self.tok_len > 0);
-        if self.env_ok && self.source % 2 == 0 {
+        if self.env_ok && self.source.is_multiple_of(2) {
             5 + (self.extra_mask & 1) + ((self.extra_mask >> 1) & 1) + is_ser
         } else if self.env_ok {
             5 + 1 + has_tok + (self.extra_mask & 1) + ((self.extra_mask >> 1) & 1) + is_ser

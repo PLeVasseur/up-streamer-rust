@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "up-core"
 version = "0.1.0"
-source = "git+https://github.com/PLeVasseur/up-rust?rev=f6e85c30465cbfe256e5b81a282293feff104f9f#f6e85c30465cbfe256e5b81a282293feff104f9f"
+source = "git+https://github.com/PLeVasseur/up-rust?rev=49c07c4c7a7998694c76c4c627ef936f0e1fe63a#49c07c4c7a7998694c76c4c627ef936f0e1fe63a"
 
 [[package]]
 name = "up-streamer"

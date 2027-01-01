@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace UpStreamerCore
 
 /-- [up_core::status::UCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
     Name pattern: [up_core::status::UCode]
     Visibility: public -/
 @[discriminant isize, rust_type "up_core::status::UCode"]
@@ -46,7 +46,7 @@ inductive up_core.status.UCode where
 | Unauthenticated : up_core.status.UCode
 
 /-- [up_core::status::RefusalCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
     Name pattern: [up_core::status::RefusalCode]
     Visibility: public -/
 @[rust_type "up_core::status::RefusalCode"]
@@ -54,7 +54,7 @@ structure up_core.status.RefusalCode where
   refused_code : up_core.status.UCode
 
 /-- [up_core::uuid::UUID]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 66:0-66:15
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 67:0-67:15
     Name pattern: [up_core::uuid::UUID]
     Visibility: public -/
 @[rust_type "up_core::uuid::UUID"]

@@ -23,7 +23,7 @@ set_option maxRecDepth 2048
 namespace UpStreamerCore
 
 /-- [up_core::status::{up_core::status::UCode}::is_ok]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 232:4-232:36
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 232:4-232:36
     Name pattern: [up_core::status::{up_core::status::UCode}::is_ok]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::UCode}::is_ok"]
@@ -49,7 +49,7 @@ def up_core.status.UCode.impl.is_ok
   | up_core.status.UCode.Unauthenticated => ok false
 
 /-- [up_core::status::{up_core::status::RefusalCode}::from_code]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 760:4-760:55
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 760:4-760:55
     Name pattern: [up_core::status::{up_core::status::RefusalCode}::from_code]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::RefusalCode}::from_code"]
@@ -63,7 +63,7 @@ def up_core.status.RefusalCode.impl.from_code
   else ok (some { refused_code := code })
 
 /-- [up_core::status::{up_core::status::RefusalCode}::code]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/status.rs', lines 770:4-770:36
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 770:4-770:36
     Name pattern: [up_core::status::{up_core::status::RefusalCode}::code]
     Visibility: public -/
 @[rust_fun "up_core::status::{up_core::status::RefusalCode}::code"]
@@ -72,7 +72,7 @@ def up_core.status.RefusalCode.impl.code
   ok self.refused_code
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::msb]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 313:4-313:34
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 314:4-314:34
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::msb]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::msb"]
@@ -90,7 +90,7 @@ def up_core.uuid.UUID.impl.msb
     (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::lsb]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 320:4-320:34
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 321:4-321:34
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::lsb]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::lsb"]
@@ -108,7 +108,7 @@ def up_core.uuid.UUID.impl.lsb
     (Array.make 8#usize [ i, i1, i2, i3, i4, i5, i6, i7 ]))
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 333:4-333:43
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 334:4-334:43
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::timestamp_ms]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::timestamp_ms"]
@@ -118,7 +118,7 @@ def up_core.uuid.UUID.impl.timestamp_ms
   i >>> 16#i32
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::version]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 339:4-339:37
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 340:4-340:37
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::version]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::version"]
@@ -130,7 +130,7 @@ def up_core.uuid.UUID.impl.version
   ok (UScalar.cast .U8 i2)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::variant]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 345:4-345:37
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 346:4-346:37
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::variant]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::variant"]
@@ -141,7 +141,7 @@ def up_core.uuid.UUID.impl.variant
   ok (UScalar.cast .U8 i1)
 
 /-- [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]:
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/f6e85c3/safety-core/crates/up-core/src/uuid/mod.rs', lines 351:4-351:44
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 352:4-352:44
     Name pattern: [up_core::uuid::{up_core::uuid::UUID}::is_uprotocol]
     Visibility: public -/
 @[rust_fun "up_core::uuid::{up_core::uuid::UUID}::is_uprotocol"]

@@ -7,13 +7,13 @@
 name = "up-streamer-diag-drt"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "Deterministic Rust-vs-Lean differential random testing oracle for up-streamer-core"
 
 [dependencies]
-up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "f6e85c30465cbfe256e5b81a282293feff104f9f", default-features = false }
+up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "49c07c4c7a7998694c76c4c627ef936f0e1fe63a", default-features = false }
 up-streamer-core = { path = "../../../safety-core/crates/up-streamer-core" }
 
 [profile.release]

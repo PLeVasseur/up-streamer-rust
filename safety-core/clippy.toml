@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Workspace-wide `#![no_std]` Clippy policy for `safety-core/` (no member shadows).
-# Compatible with Rust 1.88.0 (clippy 0.1.88) and Rust 1.100.1 (clippy 0.1.100).
+# Compatible with Rust 1.89+ and Rust 1.100.1 (clippy 0.1.100).
 
 # Without this, Clippy skips its API-shape lints on every exported item.
 avoid-breaking-exported-api = false

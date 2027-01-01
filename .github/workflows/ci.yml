@@ -36,7 +36,7 @@ jobs:
     uses: PLeVasseur/up-verify-harness/.github/workflows/rust-stock.yml@092ed517a756de10c146439758690a7c5bbf8f5f
     with:
       manifest-path: "safety-core/Cargo.toml"
-      toolchain: "1.88.0"
+      toolchain: "1.100.1"
       all-features: false
       run-doc: true
       deny-config: "deny.toml"
@@ -444,7 +444,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.88.0 --profile minimal \
+          rustup toolchain install 1.100.1 --profile minimal \
             --component rustfmt --component clippy
 
           (
@@ -456,11 +456,11 @@ jobs:
 
           drt_manifest="repo/verification/diagnostics/drt/Cargo.toml"
           drt_bin="$(cd repo/proofs && pwd)/.lake/build/bin/up-streamer-drt"
-          cargo +1.88.0 fmt --manifest-path "$drt_manifest" --check
-          cargo +1.88.0 clippy --manifest-path "$drt_manifest" --locked --all-targets -- -D warnings
+          cargo +1.100.1 fmt --manifest-path "$drt_manifest" --check
+          cargo +1.100.1 clippy --manifest-path "$drt_manifest" --locked --all-targets -- -D warnings
           UP_STREAMER_DRT_BIN="$drt_bin" UP_STREAMER_DRT_REQUIRE=1 \
-            cargo +1.88.0 test --manifest-path "$drt_manifest" --locked -- --nocapture
-          cargo +1.88.0 run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
+            cargo +1.100.1 test --manifest-path "$drt_manifest" --locked -- --nocapture
+          cargo +1.100.1 run --manifest-path "$drt_manifest" --locked -- --oracle "$drt_bin"
 
       - name: Record mandatory disclosures
         if: always()

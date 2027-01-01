@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Pinned MSRV / Edition 2021 toolchain for `safety-core/`.
+# Pinned Edition 2021 toolchain for `safety-core/` (MSRV 1.89).
 
 [toolchain]
-channel = "1.88.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
