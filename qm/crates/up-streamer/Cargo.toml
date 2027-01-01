@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "up-streamer"
-description = "Runnable QM IPC streamer process driving up-streamer-core without wire decoding"
+description = "QM streamer library driving up-streamer-core without wire decoding"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
