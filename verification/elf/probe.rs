@@ -20,10 +20,11 @@ use up_streamer_core::{
     failure_disposition, retry_disposition, victim_cause, CarrierBody, CarrierHeader, CarrierLeg,
     ConversionEvidence, CoverageChange, EgressDecoding, EncodingFilter, EnvelopeCheck,
     FailedSubmit, ForwardAttempt, ForwardError, ForwardQueue, ForwardReport, ForwardRoute,
-    LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, OpaqueCarrier,
-    OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueuePolicy, RetryCodes,
-    RetryPolicy, ReverseReservation, RouteClosure, RouteDescriptor, RouteGate, RouteLimits,
-    RoutePath, SettlementState, UStreamerKernel, ValidatedStreamerConfig, WorkerWatchdog,
+    LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity,
+    OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueuePolicy,
+    RetryCodes, RetryPolicy, ReverseReservation, RouteClosure, RouteDescriptor, RouteGate,
+    RouteLimits, RoutePath, SettlementState, UStreamerKernel, ValidatedStreamerConfig,
+    WorkerWatchdog,
 };
 
 type Config = ValidatedStreamerConfig<2, 4, 2, 2, 2>;
@@ -46,17 +47,24 @@ fn evidence(layout: u32) -> MetadataEvidence {
 
 fn descriptor(id: u32, source: u64) -> RouteDescriptor<2, 2> {
     let codes = RetryCodes::new().including(black_box(UCode::Unavailable));
+    let native = Some(NativeIdentity {
+        name: 9,
+        encoding: 1,
+        alignment: 8,
+    });
     RouteDescriptor {
         id,
         source,
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: native,
+            egress_native: native,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: Some(9),
+            declared_native: native,
             encoding_filter: Some(EncodingFilter {
                 filter: 3,
                 accepted: [Some(1), Some(2)],
@@ -172,6 +180,17 @@ pub fn audit_values(encoding: u16, closure: RouteClosure) {
     let _ = black_box(black_box(LoanAccess::Held) == black_box(LoanAccess::Invalid));
     let _ = black_box(black_box(ProtectionClaim::Claimed) == black_box(ProtectionClaim::Unclaimed));
     let _ = black_box(black_box(MetadataSource::Reused) == black_box(MetadataSource::Converted));
+    let _ = black_box(
+        black_box(NativeIdentity {
+            name: 9,
+            encoding: 1,
+            alignment: 8,
+        }) == black_box(NativeIdentity {
+            name: 9,
+            encoding: 2,
+            alignment: 8,
+        }),
+    );
 }
 
 /// Setup runs once, before any frame, in its own frame of the call graph.
@@ -247,6 +266,20 @@ pub fn audit_forwarding(cause: ForwardError, report: ForwardReport) {
     let _ = black_box(w);
 }
 
+#[no_mangle]
+#[inline(never)]
+pub fn audit_session(frame: &OpaqueCarrier) {
+    let mut config = Config::new();
+    audit_deployment(&mut config);
+    let mut kernel = Kernel::new(config);
+    audit_kernel(
+        &mut kernel,
+        frame,
+        black_box(None),
+        black_box(ForwardError::Expired),
+    );
+}
+
 /// Entry driven by the harness runtime; `black_box` keeps every probe live.
 pub fn up_audit_entry() {
     let body = black_box(CarrierBody::Serialized {
@@ -260,15 +293,7 @@ pub fn up_audit_entry() {
             black_box(Some(1000)),
             black_box(RouteClosure::Disabled),
         );
-        let mut config = Config::new();
-        audit_deployment(&mut config);
-        let mut kernel = Kernel::new(config);
-        audit_kernel(
-            &mut kernel,
-            &frame,
-            black_box(None),
-            black_box(ForwardError::Expired),
-        );
+        audit_session(&frame);
         audit_queue(&frame, black_box(7));
     }
     audit_values(black_box(2), black_box(RouteClosure::Disabled));

@@ -61,6 +61,34 @@ impl PartialEq for LoanAccess {
 
 impl Eq for LoanAccess {}
 
+/// Full native identity carried beside an opaque loaned payload.
+///
+/// Both legs of a route must bind the same declared, positively aligned
+/// identity matching the loan's representation: the Streamer forwards native
+/// payloads opaquely and never transcodes.
+#[must_use]
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug))]
+pub struct NativeIdentity {
+    /// Declared native representation identifier.
+    pub name: u64,
+    /// Independent encoding identifier of the representation.
+    pub encoding: u16,
+    /// Required alignment in bytes (must be non-zero to admit a native loan).
+    pub alignment: u32,
+}
+
+impl PartialEq for NativeIdentity {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.encoding == other.encoding
+            && self.alignment == other.alignment
+    }
+}
+
+impl Eq for NativeIdentity {}
+
 /// Payload as the kernel sees it: identity and size, never content.
 #[must_use]
 #[derive(Copy, Clone)]
@@ -79,9 +107,10 @@ pub enum CarrierBody {
     Loaned {
         /// Declared representation of the loaned storage.
         representation: u64,
-        /// Extent of the loan.
+        /// Payload extent required to be forwarded in bytes (`initialized >= extent`
+        /// enforces full initialization of the forwarded extent).
         extent: u64,
-        /// Initialized prefix of the loan.
+        /// Contiguous initialized prefix of the loaned storage in bytes.
         initialized: u64,
     },
 }

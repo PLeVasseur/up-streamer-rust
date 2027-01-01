@@ -1,12 +1,12 @@
 {
   "schema": "up-verify-harness-spec-pin-v2",
   "repo": "https://github.com/PLeVasseur/up-spec-lean4",
-  "tag": "v0.12.1",
-  "tag_object": "a637b69168ab85d0afa0c23be41d0f7252bde3d1",
-  "commit": "ef16835a8a83b422f54e35fefe436079d826e693",
-  "tree": "3c367f8ce9e542ed91b147a78744217d1dbbd9b5",
+  "tag": "v0.12.3",
+  "tag_object": "6dc79f992bb3772169767615db36148204757e78",
+  "commit": "35ec39babde2c37a5c81e52e1a61c324b522d1b1",
+  "tree": "e6be2f47bb9eda321f13dc864368d64086aa8439",
   "lake_manifest_sha256": "a013d806a44705c4570ddc935e1454debbf0a009471c8ee9230b39ff943004a2",
   "lean_toolchain": "leanprover/lean4:v4.36.0",
   "lean_toolchain_sha256": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
-  "bridge_blob": "27942bae289a3adeea328275ae1305e74c030dba"
+  "bridge_blob": "0c6f747dbb47d1246591fb97f880e476bc106a59"
 }

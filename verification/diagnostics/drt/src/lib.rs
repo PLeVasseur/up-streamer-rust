@@ -19,12 +19,12 @@ use up_streamer_core::{
     CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange,
     EgressDecoding, EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt,
     ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, LoanAccess,
-    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, OpaqueCarrier, OverflowStrategy,
-    PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError,
-    RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
-    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
-    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog, failure_disposition,
-    retry_disposition, victim_cause,
+    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier,
+    OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
+    ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
+    RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
+    SettlementState, UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    failure_disposition, retry_disposition, victim_cause,
 };
 
 /// Fixed seed (`"UPSTRDRT"`) for reproducible deterministic DRT vector generation.
@@ -720,6 +720,13 @@ fn fmt_route_error(e: RouteError) -> &'static str {
     }
 }
 
+fn fmt_opt_native(id: Option<NativeIdentity>) -> String {
+    match id {
+        None => "-".to_owned(),
+        Some(n) => format!("{},{},{}", n.name, n.encoding, n.alignment),
+    }
+}
+
 fn fmt_route_token(desc: &RouteDescriptor<2, 3>) -> String {
     let enc_str = match &desc.payload.encoding_filter {
         None => "-".to_owned(),
@@ -734,14 +741,16 @@ fn fmt_route_token(desc: &RouteDescriptor<2, 3>) -> String {
     let mon0 = opt_u32_str(desc.monitors.first().copied().flatten());
     let mon1 = opt_u32_str(desc.monitors.get(1).copied().flatten());
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{enc_str}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{mon0},{mon1}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{enc_str}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{mon0},{mon1}",
         desc.id,
         desc.source,
         leg_code(desc.path.ingress),
         leg_code(desc.path.egress),
+        fmt_opt_native(desc.path.ingress_native),
+        fmt_opt_native(desc.path.egress_native),
         access_code(desc.path.loan_access),
         desc.path.output_layout,
-        opt_u64_str(desc.payload.representation),
+        fmt_opt_native(desc.payload.declared_native),
         desc.limits.max_payload,
         desc.limits.max_token,
         desc.limits.envelope_fields,
@@ -799,8 +808,12 @@ fn eval_carrier_case(
                 Ok(()) => "ok".to_owned(),
                 Err(c) => fmt_cause(c),
             };
-            let repr = match carrier.body() {
-                CarrierBody::Loaned { representation, .. } => Some(representation),
+            let native = match carrier.body() {
+                CarrierBody::Loaned { representation, .. } => Some(NativeIdentity {
+                    name: representation,
+                    encoding: 1,
+                    alignment: 8,
+                }),
                 _ => None,
             };
             let perm_desc = RouteDescriptor::<0, 0> {
@@ -809,11 +822,13 @@ fn eval_carrier_case(
                 path: RoutePath {
                     ingress: CarrierLeg::Slot,
                     egress,
+                    ingress_native: native,
+                    egress_native: native,
                     loan_access: access,
                     output_layout: out_layout,
                 },
                 payload: PayloadPolicy {
-                    representation: repr,
+                    declared_native: native,
                     encoding_filter: None,
                 },
                 limits: RouteLimits {
@@ -1287,9 +1302,11 @@ struct RouteSpec {
     source: u64,
     ingress: CarrierLeg,
     egress: CarrierLeg,
+    ingress_native: Option<NativeIdentity>,
+    egress_native: Option<NativeIdentity>,
     loan_access: LoanAccess,
     output_layout: u32,
-    representation: Option<u64>,
+    declared_native: Option<NativeIdentity>,
     encoding_filter: Option<EncodingFilter<3>>,
     limits: RouteLimits,
     queue: QueuePolicy,
@@ -1303,11 +1320,13 @@ fn make_route_desc(spec: RouteSpec) -> RouteDescriptor<2, 3> {
         path: RoutePath {
             ingress: spec.ingress,
             egress: spec.egress,
+            ingress_native: spec.ingress_native,
+            egress_native: spec.egress_native,
             loan_access: spec.loan_access,
             output_layout: spec.output_layout,
         },
         payload: PayloadPolicy {
-            representation: spec.representation,
+            declared_native: spec.declared_native,
             encoding_filter: spec.encoding_filter,
         },
         limits: spec.limits,
@@ -1350,6 +1369,12 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         evidence: base_ev,
     };
 
+    let native_100 = Some(NativeIdentity {
+        name: 100,
+        encoding: 1,
+        alignment: 8,
+    });
+
     // Boundary 0: RetentionExceedsCapacity
     out.push(eval_route_case(
         "route_000".to_owned(),
@@ -1358,9 +1383,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
             limits: base_limits,
             queue: QueuePolicy {
@@ -1385,9 +1412,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
             limits: base_limits,
             queue: base_queue,
@@ -1408,9 +1437,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: native_100,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: Some(100),
+            declared_native: native_100,
             encoding_filter: None,
             limits: RouteLimits {
                 max_payload: 64,
@@ -1445,9 +1476,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 3,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
             limits: RouteLimits {
                 max_payload: 64,
@@ -1481,9 +1514,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
             limits: RouteLimits {
                 max_payload: 15,
@@ -1511,9 +1546,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: Some(EncodingFilter {
                 filter: 11,
                 accepted: [Some(1), Some(3), None],
@@ -1540,9 +1577,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 4,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
             limits: base_limits,
             queue: base_queue,
@@ -1555,7 +1594,7 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         RouteClosure::Disabled,
     )?);
 
-    // Boundary 7: Valid Loaned admitted on Slot->Slot
+    // Boundary 7: Valid Loaned admitted on Slot->Slot with matching NativeIdentity
     out.push(eval_route_case(
         "route_007".to_owned(),
         make_route_desc(RouteSpec {
@@ -1563,9 +1602,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: 2,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: native_100,
             loan_access: LoanAccess::SourceAccess,
             output_layout: 1,
-            representation: Some(100),
+            declared_native: native_100,
             encoding_filter: Some(EncodingFilter {
                 filter: 6,
                 accepted: [Some(9), None, None],
@@ -1588,6 +1629,111 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         RouteClosure::Disabled,
     )?);
 
+    // Boundary 8: NativeIdentity encoding mismatch across legs fails closed
+    out.push(eval_route_case(
+        "route_008".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: Some(NativeIdentity {
+                name: 100,
+                encoding: 2,
+                alignment: 8,
+            }),
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
+    // Boundary 9: NativeIdentity zero alignment fails closed
+    let zero_align = Some(NativeIdentity {
+        name: 100,
+        encoding: 1,
+        alignment: 0,
+    });
+    out.push(eval_route_case(
+        "route_009".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: zero_align,
+            egress_native: zero_align,
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: zero_align,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
+    // Boundary 10: NativeIdentity unbound egress leg fails closed on loaned payload
+    out.push(eval_route_case(
+        "route_010".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: None,
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
     while out.len() < ROUTE_VECTORS {
         let idx = out.len();
         let route_source = rng.range_u64(4) + 1;
@@ -1605,11 +1751,35 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         } else {
             RouteGate::Open
         };
-        let repr = match rng.range_u64(4) {
+        let declared_native = match rng.range_u64(4) {
             0 => None,
-            1 => Some(100),
-            2 => Some(101),
-            _ => Some(102),
+            1 => Some(NativeIdentity {
+                name: 100,
+                encoding: 1,
+                alignment: 8,
+            }),
+            2 => Some(NativeIdentity {
+                name: 101,
+                encoding: 2,
+                alignment: 4,
+            }),
+            _ => Some(NativeIdentity {
+                name: 102,
+                encoding: 1,
+                alignment: 0,
+            }),
+        };
+        let (ingress_native, egress_native) = match (declared_native, rng.range_u64(5)) {
+            (Some(id), 0..=2) => (Some(id), Some(id)),
+            (Some(id), 3) => (
+                Some(id),
+                Some(NativeIdentity {
+                    encoding: id.encoding.wrapping_add(1),
+                    ..id
+                }),
+            ),
+            (Some(id), _) => (Some(id), None),
+            (None, _) => (None, None),
         };
         let enc_filter = if rng.next_bool() {
             Some(EncodingFilter {
@@ -1677,9 +1847,11 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source: route_source,
             ingress: rng.pick_leg(),
             egress: rng.pick_leg(),
+            ingress_native,
+            egress_native,
             loan_access: rng.pick_access(),
             output_layout: u32::try_from(rng.range_u64(4)).unwrap_or(0),
-            representation: repr,
+            declared_native,
             encoding_filter: enc_filter,
             limits,
             queue: QueuePolicy {
@@ -1794,11 +1966,13 @@ fn eval_forwarding_case(id: String, p: &ForwardingParams) -> Result<DrtCase, Str
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: p.egress,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
         },
         limits: RouteLimits {
@@ -2543,9 +2717,11 @@ fn generate_kernel_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             source,
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
-            representation: None,
+            declared_native: None,
             encoding_filter: Some(EncodingFilter {
                 filter: 6,
                 accepted: [Some(1), None, None],
@@ -2571,9 +2747,11 @@ fn generate_kernel_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                 source: 4,
                 ingress: CarrierLeg::Slot,
                 egress: CarrierLeg::Slot,
+                ingress_native: None,
+                egress_native: None,
                 loan_access: LoanAccess::Held,
                 output_layout: 0,
-                representation: None,
+                declared_native: None,
                 encoding_filter: None,
                 limits: std_limits,
                 queue: QueuePolicy {
@@ -2730,14 +2908,40 @@ fn generate_kernel_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                 4..=7 => [Some(7), Some(9)],
                 _ => [None, None],
             };
+            let declared_native = if rng.next_bool() {
+                Some(NativeIdentity {
+                    name: 100,
+                    encoding: 1,
+                    alignment: 8,
+                })
+            } else {
+                None
+            };
+            let (ingress_native, egress_native) = if let Some(id) = declared_native {
+                if rng.range_u64(4) == 0 {
+                    (
+                        Some(id),
+                        Some(NativeIdentity {
+                            alignment: 16,
+                            ..id
+                        }),
+                    )
+                } else {
+                    (Some(id), Some(id))
+                }
+            } else {
+                (None, None)
+            };
             let desc = make_route_desc(RouteSpec {
                 id: rid,
                 source: src,
                 ingress: rng.pick_leg(),
                 egress: rng.pick_leg(),
+                ingress_native,
+                egress_native,
                 loan_access: rng.pick_access(),
                 output_layout: u32::try_from(rng.range_u64(3)).unwrap_or(0),
-                representation: if rng.next_bool() { Some(100) } else { None },
+                declared_native,
                 encoding_filter: enc_filter,
                 limits: RouteLimits {
                     max_payload: if rng.next_bool() { 64 } else { 128 },
@@ -3193,9 +3397,11 @@ pub fn verify_live_oracle_negative_controls(oracle_bin: &Path) -> Result<usize, 
         source: 2,
         ingress: CarrierLeg::Slot,
         egress: CarrierLeg::Slot,
+        ingress_native: None,
+        egress_native: None,
         loan_access: LoanAccess::Held,
         output_layout: 0,
-        representation: None,
+        declared_native: None,
         encoding_filter: None,
         limits: RouteLimits {
             max_payload: 64,

@@ -11,66 +11,66 @@ error[E0616]: field `members` of struct `RetryCodes` is private
    |           ^^^^^^^ private field
 
 error[E0616]: field `descriptor` of struct `ForwardRoute` is private
-  --> tests/ui/private_field_access.rs:66:11
+  --> tests/ui/private_field_access.rs:68:11
    |
-66 |     route.descriptor.monitors = [None, Some(7)];
+68 |     route.descriptor.monitors = [None, Some(7)];
    |           ^^^^^^^^^^ private field
 
 error[E0616]: field `holder` of struct `ReverseReservation` is private
-  --> tests/ui/private_field_access.rs:69:13
+  --> tests/ui/private_field_access.rs:71:13
    |
-69 |     reverse.holder = Some(0);
+71 |     reverse.holder = Some(0);
    |             ^^^^^^ private field
 
 error[E0616]: field `held` of struct `ForwardQueue` is private
-  --> tests/ui/private_field_access.rs:72:11
+  --> tests/ui/private_field_access.rs:74:11
    |
-72 |     queue.held = 2;
+74 |     queue.held = 2;
    |           ^^^^ private field
 
 error[E0616]: field `bound` of struct `ForwardQueue` is private
-  --> tests/ui/private_field_access.rs:73:11
+  --> tests/ui/private_field_access.rs:75:11
    |
-73 |     queue.bound = 10;
+75 |     queue.bound = 10;
    |           ^^^^^ private field
 
 error[E0616]: field `filter` of struct `LossCounters` is private
-  --> tests/ui/private_field_access.rs:76:12
+  --> tests/ui/private_field_access.rs:78:12
    |
-76 |     losses.filter = Some(7);
+78 |     losses.filter = Some(7);
    |            ^^^^^^ private field
 
 error[E0616]: field `budgets` of struct `WorkerWatchdog` is private
-  --> tests/ui/private_field_access.rs:79:14
+  --> tests/ui/private_field_access.rs:81:14
    |
-79 |     watchdog.budgets[0] = 99;
+81 |     watchdog.budgets[0] = 99;
    |              ^^^^^^^ private field
 
 error[E0616]: field `spent` of struct `WorkerWatchdog` is private
-  --> tests/ui/private_field_access.rs:80:14
+  --> tests/ui/private_field_access.rs:82:14
    |
-80 |     watchdog.spent[0] = 0;
+82 |     watchdog.spent[0] = 0;
    |              ^^^^^ private field
 
 error[E0616]: field `table` of struct `ValidatedStreamerConfig` is private
-  --> tests/ui/private_field_access.rs:83:21
+  --> tests/ui/private_field_access.rs:85:21
    |
-83 |     let _ = &config.table;
+85 |     let _ = &config.table;
    |                     ^^^^^ private field
 
 error[E0616]: field `table` of struct `UStreamerKernel` is private
-  --> tests/ui/private_field_access.rs:86:22
+  --> tests/ui/private_field_access.rs:88:22
    |
-86 |     let _ = (&kernel.table, &kernel.unreserved);
+88 |     let _ = (&kernel.table, &kernel.unreserved);
    |                      ^^^^^ private field
 
 error[E0616]: field `unreserved` of struct `UStreamerKernel` is private
-  --> tests/ui/private_field_access.rs:86:37
+  --> tests/ui/private_field_access.rs:88:37
    |
-86 |     let _ = (&kernel.table, &kernel.unreserved);
+88 |     let _ = (&kernel.table, &kernel.unreserved);
    |                                     ^^^^^^^^^^ private field
    |
 help: a method `unreserved` also exists, call it with parentheses
    |
-86 |     let _ = (&kernel.table, &kernel.unreserved());
+88 |     let _ = (&kernel.table, &kernel.unreserved());
    |                                               ++

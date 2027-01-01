@@ -378,6 +378,21 @@ theorem LoanAccess_eq_spec (a b : carrier.LoanAccess) :
     ∃ v, carrier.LoanAccess.Insts.CoreCmpPartialEqLoanAccess.eq a b = ok v ∧ (v = true ↔ a = b) := by
   cases a <;> cases b <;> simp [carrier.LoanAccess.Insts.CoreCmpPartialEqLoanAccess.eq]
 
+theorem NativeIdentity_eq_spec (a b : carrier.NativeIdentity) :
+    ∃ v, carrier.NativeIdentity.Insts.CoreCmpPartialEqNativeIdentity.eq a b = ok v ∧
+      (v = true ↔ a = b) := by
+  obtain ⟨an, ae, aa⟩ := a
+  obtain ⟨bn, be, ba⟩ := b
+  unfold carrier.NativeIdentity.Insts.CoreCmpPartialEqNativeIdentity.eq
+  by_cases hn : an = bn
+  · by_cases he : ae = be
+    · by_cases ha : aa = ba
+      · subst hn; subst he; subst ha
+        exact ⟨true, by simp, by simp⟩
+      · exact ⟨false, by simp [hn, he, ha], by simp [ha]⟩
+    · exact ⟨false, by simp [hn, he], by simp [he]⟩
+  · exact ⟨false, by simp [hn], by simp [hn]⟩
+
 theorem CarrierBody_eq_spec (a b : carrier.CarrierBody) :
     ∃ v, carrier.CarrierBody.Insts.CoreCmpPartialEqCarrierBody.eq a b = ok v ∧ (v = true ↔ a = b) := by
   cases a <;> cases b <;> simp only [carrier.CarrierBody.Insts.CoreCmpPartialEqCarrierBody.eq] <;>

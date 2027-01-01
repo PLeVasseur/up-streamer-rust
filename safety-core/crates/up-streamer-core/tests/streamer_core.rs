@@ -9,11 +9,11 @@ use up_streamer_core::{
     CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange, EgressDecoding,
     EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError,
     ForwardQueue, ForwardReport, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, MetadataSource, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim,
-    QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes, RetryPolicy,
-    ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError, RouteDescriptor,
-    RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, UStreamerKernel,
-    ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
+    ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes,
+    RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
+    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
+    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
 };
 
 /// The parent slice's fixed sizes, now one deployment's choice.
@@ -87,17 +87,24 @@ fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
 
 fn descriptor(id: u32, source: u64) -> Descriptor {
     let codes = RetryCodes::new().including(UCode::Unavailable);
+    let native = Some(NativeIdentity {
+        name: 9,
+        encoding: 1,
+        alignment: 8,
+    });
     RouteDescriptor {
         id,
         source,
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: native,
+            egress_native: native,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: Some(9),
+            declared_native: native,
             encoding_filter: None,
         },
         limits: RouteLimits {
@@ -521,7 +528,7 @@ fn reports_and_buckets() {
         .failure_status()
             == Some(refused(UCode::NotFound))
     );
-    assert!(ForwardReport::AckLost.failure_status() == Some(unavailable()));
+    assert!(ForwardReport::AckLost.failure_status() == Some(refused(UCode::Unknown)));
     let bucket = ForwardError::Failed {
         status: refused(UCode::Unknown),
     };
@@ -1014,4 +1021,116 @@ fn watchdog_reserves_each_share() {
     w.rearm();
     assert!(w.spent(0) == Some(0) && !w.is_exhausted());
     assert!(WorkerWatchdog::new([0, 0]).is_exhausted());
+}
+
+#[test]
+fn native_identity_enforces_no_transcoding_and_alignment() {
+    let loan = CarrierBody::Loaned {
+        representation: 9,
+        extent: 8,
+        initialized: 8,
+    };
+    let good_id = NativeIdentity {
+        name: 9,
+        encoding: 1,
+        alignment: 8,
+    };
+    assert!(good_id == good_id);
+    assert!(
+        good_id
+            != NativeIdentity {
+                encoding: 2,
+                ..good_id
+            }
+    );
+
+    // Matching declared, ingress, and egress identity with positive alignment succeeds.
+    assert!(route(descriptor(1, 1)).check_body(&loan).is_ok());
+
+    // Mismatched encoding across legs fails closed.
+    let mut bad_enc = descriptor(1, 1);
+    bad_enc.path.egress_native = Some(NativeIdentity {
+        encoding: 2,
+        ..good_id
+    });
+    assert!(route(bad_enc).check_body(&loan) == Err(ForwardError::LoanRejected));
+
+    // Mismatched alignment across legs fails closed.
+    let mut bad_align_diff = descriptor(1, 1);
+    bad_align_diff.path.egress_native = Some(NativeIdentity {
+        alignment: 16,
+        ..good_id
+    });
+    assert!(route(bad_align_diff).check_body(&loan) == Err(ForwardError::LoanRejected));
+
+    // Zero alignment fails closed even when declared and equal across legs.
+    let zero_align = Some(NativeIdentity {
+        alignment: 0,
+        ..good_id
+    });
+    let mut bad_zero = descriptor(1, 1);
+    bad_zero.payload.declared_native = zero_align;
+    bad_zero.path.ingress_native = zero_align;
+    bad_zero.path.egress_native = zero_align;
+    assert!(route(bad_zero).check_body(&loan) == Err(ForwardError::LoanRejected));
+
+    // Undeclared identity fails closed.
+    let mut undeclared = descriptor(1, 1);
+    undeclared.payload.declared_native = None;
+    assert!(route(undeclared).check_body(&loan) == Err(ForwardError::LoanRejected));
+
+    // Unbound ingress or egress native identity fails closed on loans,
+    // while absent and serialized payloads remain admitted.
+    let mut unbound = descriptor(1, 1);
+    unbound.path.egress_native = None;
+    let unbound_route = route(unbound);
+    assert!(unbound_route.check_body(&loan) == Err(ForwardError::LoanRejected));
+    assert!(unbound_route.check_body(&CarrierBody::Absent).is_ok());
+    assert!(unbound_route.check_body(&serialized(8)).is_ok());
+
+    // Live kernel ingest refuses a native frame with mismatched leg identity.
+    let mut k_bad = kernel([descriptor(1, 10)]);
+    let wrong_repr = carrier(
+        10,
+        0,
+        CarrierBody::Loaned {
+            representation: 99,
+            extent: 8,
+            initialized: 8,
+        },
+    );
+    assert!(matches!(
+        k_bad.ingest(&wrong_repr, QueueCapacity::Available, None),
+        RouteAdmission::Refused {
+            cause: ForwardError::LoanRejected,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn ack_lost_does_not_retry_under_default_unavailable_policy() {
+    let r = route(descriptor(1, 1));
+    let lost_status = match ForwardReport::AckLost.failure_status() {
+        Some(status) => status,
+        None => panic!("AckLost decides a failure status"),
+    };
+    assert!(lost_status == refused(UCode::Unknown));
+    // Default policy only lists Unavailable -> AckLost (Unknown) is discarded, never retried.
+    assert!(
+        retry_disposition(&r, submit(lost_status, true, 1))
+            == ForwardDisposition::Discard {
+                cause: ForwardError::Failed {
+                    status: refused(UCode::Unknown)
+                }
+            }
+    );
+    // Explicit opt-in of Unknown on both transient and eligible permits retry.
+    let mut opt_in = descriptor(1, 1);
+    opt_in.retry.transient = opt_in.retry.transient.including(UCode::Unknown);
+    opt_in.retry.eligible = opt_in.retry.eligible.including(UCode::Unknown);
+    assert!(
+        retry_disposition(&route(opt_in), submit(lost_status, true, 1))
+            == ForwardDisposition::Retain
+    );
 }

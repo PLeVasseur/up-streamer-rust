@@ -10,7 +10,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "up-spec-lean4"
 git = "https://github.com/PLeVasseur/up-spec-lean4"
-rev = "ef16835a8a83b422f54e35fefe436079d826e693"
+rev = "35ec39babde2c37a5c81e52e1a61c324b522d1b1"
 
 [[require]]
 name = "aeneas"

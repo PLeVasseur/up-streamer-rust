@@ -11,7 +11,7 @@ publish = false
 # One-way edge into the wire-format-agnostic safety core of `up-rust`, pinned to
 # a reviewed, pushed commit. `up-core` never depends on the Streamer.
 [dependencies]
-up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "49c07c4c7a7998694c76c4c627ef936f0e1fe63a", default-features = false }
+up-core = { git = "https://github.com/PLeVasseur/up-rust", rev = "6a5c267285137e7fe0f20df5e72df25f1c57ce29", default-features = false }
 
 # Keep every lint explicit in this crate manifest so standalone safety builds
 # stay self-contained without workspace lint inheritance.

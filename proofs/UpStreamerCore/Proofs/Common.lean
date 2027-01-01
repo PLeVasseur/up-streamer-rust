@@ -24,6 +24,7 @@ open UpStreamerCore
 namespace UpStreamerCoreProofs
 
 deriving instance DecidableEq for up_core.status.UCode
+deriving instance DecidableEq for carrier.NativeIdentity
 
 /-! ## Enumeration abstractions -/
 
@@ -141,6 +142,10 @@ def absDisposition : forwarding.ForwardDisposition → Decision
 /-- Rust 16-bit value as a spec `UInt16`. -/
 def toU16 (x : Std.U16) : UInt16 := UInt16.ofNat x.val
 
+/-- Rust native identity to spec native identity. -/
+def absNativeIdentity (id : carrier.NativeIdentity) : NativeIdentity :=
+  ⟨id.name.val, toU16 id.encoding, id.alignment.val⟩
+
 /-- The bit `code_bit` returns for a code. -/
 def bitOf : up_core.status.UCode → Std.U32
   | .Ok => 1#u32 | .Cancelled => 2#u32 | .Unknown => 4#u32 | .InvalidArgument => 8#u32
@@ -224,7 +229,11 @@ structure RouteMatches {M E : Std.Usize} (key : Uri → Std.U64) (ρ : routing.F
   egress : absLeg ρ.descriptor.path.egress = r.egress
   access : absAccess ρ.descriptor.path.loan_access = r.nativePath
   outputLayout : ρ.descriptor.path.output_layout.val = r.outputLayout
-  names : r.names = (ρ.descriptor.payload.representation.map (·.val)).toList
+  names : r.names = (ρ.descriptor.payload.declared_native.map (·.name.val)).toList
+  declaredNative :
+    r.declaredNative = (ρ.descriptor.payload.declared_native.map absNativeIdentity).toList
+  ingressNative : r.ingressNative = ρ.descriptor.path.ingress_native.map absNativeIdentity
+  egressNative : r.egressNative = ρ.descriptor.path.egress_native.map absNativeIdentity
   encoding : r.encoding =
     ρ.descriptor.payload.encoding_filter.map fun e => (e.filter.val, (acceptedOf e).map toU16)
   maxPayload : ρ.descriptor.limits.max_payload.val = r.maxPayload
@@ -284,6 +293,17 @@ theorem toU16_inj (a b : Std.U16) : toU16 a = toU16 b ↔ a = b := by
     apply UScalar.eq_of_val_eq
     rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h2
     exact h2
+  · intro h; rw [h]
+
+theorem absNativeIdentity_inj (a b : carrier.NativeIdentity) :
+    absNativeIdentity a = absNativeIdentity b ↔ a = b := by
+  constructor
+  · intro h
+    obtain ⟨an, ae, aa⟩ := a
+    obtain ⟨bn, be, ba⟩ := b
+    simp only [absNativeIdentity, NativeIdentity.mk.injEq] at h
+    obtain ⟨hn, he, ha⟩ := h
+    rw [UScalar.eq_of_val_eq hn, (toU16_inj ae be).mp he, UScalar.eq_of_val_eq ha]
   · intro h; rw [h]
 
 theorem absCode_inj {a b : up_core.status.UCode} (h : absCode a = absCode b) : a = b := by

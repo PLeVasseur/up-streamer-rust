@@ -22,7 +22,7 @@ set_option maxRecDepth 2048
 namespace UpStreamerCore
 
 /-- [up_core::status::UCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
     Name pattern: [up_core::status::UCode]
     Visibility: public -/
 @[discriminant isize, rust_type "up_core::status::UCode"]
@@ -46,7 +46,7 @@ inductive up_core.status.UCode where
 | Unauthenticated : up_core.status.UCode
 
 /-- [up_core::status::RefusalCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
     Name pattern: [up_core::status::RefusalCode]
     Visibility: public -/
 @[rust_type "up_core::status::RefusalCode"]
@@ -54,7 +54,7 @@ structure up_core.status.RefusalCode where
   refused_code : up_core.status.UCode
 
 /-- [up_core::uuid::UUID]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/49c07c4/safety-core/crates/up-core/src/uuid/mod.rs', lines 67:0-67:15
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/uuid/mod.rs', lines 67:0-67:15
     Name pattern: [up_core::uuid::UUID]
     Visibility: public -/
 @[rust_type "up_core::uuid::UUID"]
@@ -78,8 +78,16 @@ inductive carrier.LoanAccess where
 | SourceAccess : carrier.LoanAccess
 | Invalid : carrier.LoanAccess
 
+/-- [up_streamer_core::carrier::NativeIdentity]
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 72:0-79:1
+    Visibility: public -/
+structure carrier.NativeIdentity where
+  «name» : Std.U64
+  encoding : Std.U16
+  alignment : Std.U32
+
 /-- [up_streamer_core::carrier::CarrierBody]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 68:0-87:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 96:0-116:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.CarrierBody where
@@ -88,7 +96,7 @@ inductive carrier.CarrierBody where
 | Loaned : Std.U64 → Std.U64 → Std.U64 → carrier.CarrierBody
 
 /-- [up_streamer_core::carrier::EnvelopeCheck]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 145:0-150:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 174:0-179:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.EnvelopeCheck where
@@ -96,7 +104,7 @@ inductive carrier.EnvelopeCheck where
 | Invalid : carrier.EnvelopeCheck
 
 /-- [up_streamer_core::carrier::MetadataReuse]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 156:0-161:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 185:0-190:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.MetadataReuse where
@@ -104,7 +112,7 @@ inductive carrier.MetadataReuse where
 | Ineligible : carrier.MetadataReuse
 
 /-- [up_streamer_core::carrier::EgressDecoding]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 167:0-172:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 196:0-201:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.EgressDecoding where
@@ -112,7 +120,7 @@ inductive carrier.EgressDecoding where
 | Mismatch : carrier.EgressDecoding
 
 /-- [up_streamer_core::carrier::CoverageChange]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 178:0-183:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 207:0-212:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.CoverageChange where
@@ -120,7 +128,7 @@ inductive carrier.CoverageChange where
 | Changed : carrier.CoverageChange
 
 /-- [up_streamer_core::carrier::ConversionEvidence]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 189:0-199:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 218:0-228:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.ConversionEvidence where
@@ -131,7 +139,7 @@ inductive carrier.ConversionEvidence where
   carrier.ConversionEvidence
 
 /-- [up_streamer_core::carrier::ProtectionClaim]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 205:0-210:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 234:0-239:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.ProtectionClaim where
@@ -139,7 +147,7 @@ inductive carrier.ProtectionClaim where
 | Unclaimed : carrier.ProtectionClaim
 
 /-- [up_streamer_core::carrier::MetadataEvidence]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 227:0-242:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 256:0-271:1
     Visibility: public -/
 structure carrier.MetadataEvidence where
   reuse : carrier.MetadataReuse
@@ -151,7 +159,7 @@ structure carrier.MetadataEvidence where
   layout : Std.U32
 
 /-- [up_streamer_core::carrier::CarrierHeader]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 248:0-261:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 277:0-290:1
     Visibility: public -/
 structure carrier.CarrierHeader where
   source : Std.U64
@@ -162,7 +170,7 @@ structure carrier.CarrierHeader where
   token_length : Std.U32
 
 /-- [up_streamer_core::carrier::OpaqueCarrier]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 270:0-274:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 299:0-303:1
     Visibility: public -/
 structure carrier.OpaqueCarrier where
   header : carrier.CarrierHeader
@@ -170,7 +178,7 @@ structure carrier.OpaqueCarrier where
   evidence : carrier.MetadataEvidence
 
 /-- [up_streamer_core::carrier::MetadataSource]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 280:0-285:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 309:0-314:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.MetadataSource where
@@ -178,7 +186,7 @@ inductive carrier.MetadataSource where
 | Converted : carrier.MetadataSource
 
 /-- [up_streamer_core::carrier::CarrierPlacement]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 302:0-317:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 331:0-346:1
     Visibility: public -/
 structure carrier.CarrierPlacement where
   layout : Std.U32
@@ -234,23 +242,25 @@ structure config.RetryCodes where
   members : Std.U32
 
 /-- [up_streamer_core::config::RoutePath]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 131:0-140:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 131:0-144:1
     Visibility: public -/
 structure config.RoutePath where
   ingress : carrier.CarrierLeg
   egress : carrier.CarrierLeg
+  ingress_native : Option carrier.NativeIdentity
+  egress_native : Option carrier.NativeIdentity
   loan_access : carrier.LoanAccess
   output_layout : Std.U32
 
 /-- [up_streamer_core::config::PayloadPolicy]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 145:0-150:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 149:0-154:1
     Visibility: public -/
 structure config.PayloadPolicy (E : Std.Usize) where
-  representation : Option Std.U64
+  declared_native : Option carrier.NativeIdentity
   encoding_filter : Option (config.EncodingFilter E)
 
 /-- [up_streamer_core::config::RouteLimits]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 156:0-163:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 160:0-167:1
     Visibility: public -/
 structure config.RouteLimits where
   max_payload : Std.U64
@@ -258,7 +268,7 @@ structure config.RouteLimits where
   envelope_fields : Std.U8
 
 /-- [up_streamer_core::config::RetryPolicy]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 169:0-176:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 173:0-180:1
     Visibility: public -/
 structure config.RetryPolicy where
   retries : Std.U8
@@ -266,7 +276,7 @@ structure config.RetryPolicy where
   eligible : config.RetryCodes
 
 /-- [up_streamer_core::config::QueuePolicy]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 182:0-189:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 186:0-193:1
     Visibility: public -/
 structure config.QueuePolicy where
   retention : Std.Usize
@@ -274,7 +284,7 @@ structure config.QueuePolicy where
   overflow : config.OverflowStrategy
 
 /-- [up_streamer_core::config::RouteDescriptor]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 198:0-216:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 202:0-220:1
     Visibility: public -/
 structure config.RouteDescriptor (M : Std.Usize) (E : Std.Usize) where
   id : Std.U32
@@ -287,7 +297,7 @@ structure config.RouteDescriptor (M : Std.Usize) (E : Std.Usize) where
   monitors : Array (Option Std.U32) M
 
 /-- [up_streamer_core::config::RouteConfigError]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 222:0-237:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 226:0-241:1
     Visibility: public -/
 @[discriminant isize]
 inductive config.RouteConfigError where
@@ -309,7 +319,7 @@ inductive forwarding.ForwardReport where
 | AckLost : forwarding.ForwardReport
 
 /-- [up_streamer_core::forwarding::ForwardDisposition]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 229:0-237:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 230:0-238:1
     Visibility: public -/
 @[discriminant isize]
 inductive forwarding.ForwardDisposition where
@@ -317,7 +327,7 @@ inductive forwarding.ForwardDisposition where
 | Discard : forwarding.ForwardError → forwarding.ForwardDisposition
 
 /-- [up_streamer_core::forwarding::SettlementState]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 256:0-263:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 257:0-264:1
     Visibility: public -/
 @[discriminant isize]
 inductive forwarding.SettlementState where
@@ -326,7 +336,7 @@ inductive forwarding.SettlementState where
 | Parked : forwarding.SettlementState
 
 /-- [up_streamer_core::forwarding::AttemptKey]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 281:0-288:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 282:0-289:1
     Visibility: public -/
 structure forwarding.AttemptKey where
   route : Std.U32
@@ -334,7 +344,7 @@ structure forwarding.AttemptKey where
   attempt : Std.U32
 
 /-- [up_streamer_core::forwarding::ForwardAttempt]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 294:0-299:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 295:0-300:1
     Visibility: public -/
 structure forwarding.ForwardAttempt where
   loan : Option forwarding.AttemptKey
@@ -347,7 +357,7 @@ structure routing.ForwardRoute (M : Std.Usize) (E : Std.Usize) where
   descriptor : config.RouteDescriptor M E
 
 /-- [up_streamer_core::forwarding::FailedSubmit]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 330:0-339:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 331:0-340:1
     Visibility: public -/
 structure forwarding.FailedSubmit where
   status : up_core.status.RefusalCode
@@ -363,13 +373,13 @@ inductive routing.RouteGate where
 | Closed : routing.RouteGate
 
 /-- [up_streamer_core::forwarding::LossTally]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 412:0-415:1 -/
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 413:0-416:1 -/
 structure forwarding.LossTally where
   total : Std.U32
   saturated : Bool
 
 /-- [up_streamer_core::forwarding::LossCounters]
-    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 452:0-468:1
+    Source: 'crates/up-streamer-core/src/forwarding.rs', lines 453:0-469:1
     Visibility: public -/
 structure forwarding.LossCounters where
   malformed : forwarding.LossTally
@@ -445,7 +455,7 @@ inductive routing.RouteError where
 | ForeignCause : routing.RouteError
 
 /-- [up_streamer_core::routing::ReservationError]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 317:0-322:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 339:0-344:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.ReservationError where
@@ -453,13 +463,13 @@ inductive routing.ReservationError where
 | NotOwner : routing.ReservationError
 
 /-- [up_streamer_core::routing::ReverseReservation]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 348:0-350:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 370:0-372:1
     Visibility: public -/
 structure routing.ReverseReservation where
   holder : Option Std.U64
 
 /-- [up_streamer_core::routing::RouteAdmission]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 413:0-461:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 435:0-483:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.RouteAdmission where
@@ -502,7 +512,7 @@ structure slots.SlotLedger (S : Std.Usize) where
   slots : Array slots.ForwardSlot S
 
 /-- [up_streamer_core::routing::RouteLane]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 542:0-550:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 564:0-572:1 -/
 structure routing.RouteLane (S : Std.Usize) (R : Std.Usize) (M : Std.Usize) (E
   : Std.Usize) where
   route : routing.ForwardRoute M E
@@ -521,7 +531,7 @@ inductive slots.SlotTally where
 | Discarded : slots.SlotTally
 
 /-- [up_streamer_core::routing::LaneKey]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 801:0-808:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 823:0-830:1 -/
 @[discriminant isize]
 inductive routing.LaneKey where
 | Id : Std.U32 → routing.LaneKey
@@ -529,27 +539,27 @@ inductive routing.LaneKey where
 | Free : routing.LaneKey
 
 /-- [up_streamer_core::routing::LaneTable]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 812:0-814:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 834:0-836:1 -/
 structure routing.LaneTable (N : Std.Usize) (S : Std.Usize) (R : Std.Usize) (M
   : Std.Usize) (E : Std.Usize) where
   lanes : Array (Option (routing.RouteLane S R M E)) N
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 837:40-837:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 859:40-859:48 -/
 @[reducible]
 def routing.LaneTable.new.closure (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) :=
 Unit
 
 /-- [up_streamer_core::routing::ValidatedStreamerConfig]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 888:0-896:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 910:0-918:1
     Visibility: public -/
 structure routing.ValidatedStreamerConfig (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) where
   table : routing.LaneTable N S R M E
 
 /-- [up_streamer_core::routing::UStreamerKernel]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 996:0-1005:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1018:0-1027:1
     Visibility: public -/
 structure routing.UStreamerKernel (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) where

@@ -15,9 +15,9 @@ help: provide the argument
   |                             +++++++++++
 
 error[E0308]: mismatched types
-  --> tests/ui/ordinal_and_borrow_safety.rs:43:30
+  --> tests/ui/ordinal_and_borrow_safety.rs:45:30
    |
-43 |     let _ = config.add_route(two_monitors);
+45 |     let _ = config.add_route(two_monitors);
    |                    --------- ^^^^^^^^^^^^ expected `1`, found `2`
    |                    |
    |                    arguments to this method are incorrect
@@ -31,19 +31,19 @@ note: method defined here
    |            ^^^^^^^^^
 
 error[E0502]: cannot borrow `*kernel` as mutable because it is also borrowed as immutable
-  --> tests/ui/ordinal_and_borrow_safety.rs:48:13
+  --> tests/ui/ordinal_and_borrow_safety.rs:50:13
    |
-47 |     let counters: &LossCounters = kernel.losses(1).unwrap();
+49 |     let counters: &LossCounters = kernel.losses(1).unwrap();
    |                                   ------ immutable borrow occurs here
-48 |     let _ = kernel.discard(1, 0, ForwardError::Expired);
+50 |     let _ = kernel.discard(1, 0, ForwardError::Expired);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
-49 |     let _ = counters.count(ForwardError::Expired);
+51 |     let _ = counters.count(ForwardError::Expired);
    |             -------- immutable borrow later used here
 
 error[E0515]: cannot return value referencing local variable `queue`
-  --> tests/ui/ordinal_and_borrow_safety.rs:54:5
+  --> tests/ui/ordinal_and_borrow_safety.rs:56:5
    |
-54 |     queue.carrier(0)
+56 |     queue.carrier(0)
    |     -----^^^^^^^^^^^
    |     |
    |     returns a value referencing data owned by the current function

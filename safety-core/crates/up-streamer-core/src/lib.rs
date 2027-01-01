@@ -49,10 +49,12 @@
 //!     path: RoutePath {
 //!         ingress: CarrierLeg::Slot,
 //!         egress: CarrierLeg::Slot,
+//!         ingress_native: None,
+//!         egress_native: None,
 //!         loan_access: LoanAccess::Held,
 //!         output_layout: 0,
 //!     },
-//!     payload: PayloadPolicy { representation: None, encoding_filter: None },
+//!     payload: PayloadPolicy { declared_native: None, encoding_filter: None },
 //!     limits: RouteLimits { max_payload: 64, max_token: 8, envelope_fields: 12 },
 //!     retry: RetryPolicy { retries: 1, transient, eligible: transient },
 //!     queue: QueuePolicy { retention: 2, capacity: 8, overflow: OverflowStrategy::Oldest },
@@ -105,7 +107,7 @@ mod watchdog;
 pub use carrier::{
     CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange,
     EgressDecoding, EnvelopeCheck, LoanAccess, MetadataEvidence, MetadataReuse, MetadataSource,
-    OpaqueCarrier, ProtectionClaim,
+    NativeIdentity, OpaqueCarrier, ProtectionClaim,
 };
 pub use config::{
     EncodingFilter, OverflowStrategy, PayloadPolicy, QueuePolicy, RetryCodes, RetryPolicy,

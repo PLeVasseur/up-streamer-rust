@@ -6,7 +6,7 @@ import UpStreamerCore.Proofs.Slots
 
 Route validation, reservation, payload checks, static limits, refusal precedence, admission
 with egress placement, declared closures and the reverse reservation agree with `reserves`,
-`checkPayload`, `limits`, `refusal`, `transfer`, `declared` and `State.busy`.
+`checkNative`, `limitsNative`, `routeRefusal`, `transfer`, `declared` and `State.busy`.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -224,7 +224,13 @@ def checkBodyModel (ρ : routing.ForwardRoute M E) :
     | none => .Ok ()
     | some filt => if e ∈ acceptedOf filt then .Ok () else .Err (.EncodingDenied filt.filter)
   | .Loaned n x i =>
-    if ρ.descriptor.payload.representation = some n ∧ x.val ≤ i.val ∧
+    let idOk : Bool :=
+      match ρ.descriptor.payload.declared_native, ρ.descriptor.path.ingress_native,
+          ρ.descriptor.path.egress_native with
+      | some d, some ing, some eg =>
+        decide (d.name = n ∧ ing.name = n ∧ ing = eg ∧ d = ing ∧ 0 < ing.alignment.val)
+      | _, _, _ => false
+    if idOk = true ∧ x.val ≤ i.val ∧
         absLeg ρ.descriptor.path.ingress = .slot ∧ absLeg ρ.descriptor.path.egress = .slot ∧
         absAccess ρ.descriptor.path.loan_access ≠ .invalid
     then .Ok () else .Err .LoanRejected
@@ -240,50 +246,127 @@ theorem check_body_eq (ρ : routing.ForwardRoute M E) (b : carrier.CarrierBody) 
     · simp only [EncodingFilter_accepts_eq, bind_ok, decide_eq_true_eq]
       split <;> rfl
   | Loaned n x i =>
-    rcases hrep : ρ.descriptor.payload.representation with _ | rep
+    rcases hd : ρ.descriptor.payload.declared_native with _ | d
     · simp
-    · by_cases hrn : rep = n
-      · subst hrn
-        by_cases hi : x.val ≤ i.val
-        · have hge : i ≥ x := by simp [UScalar.le_equiv]; exact hi
-          cases ρ.descriptor.path.ingress <;> cases ρ.descriptor.path.egress <;>
-            cases ρ.descriptor.path.loan_access <;> simp [hge, hi, absLeg, absAccess]
-        · have hge : ¬ i ≥ x := by simp [UScalar.le_equiv]; omega
-          simp [hge, hi]
-      · simp [hrn]
+    · rcases hing : ρ.descriptor.path.ingress_native with _ | ing
+      · simp
+      · rcases heg : ρ.descriptor.path.egress_native with _ | eg
+        · simp
+        · by_cases hdn : d.name = n
+          · by_cases hin : ing.name = n
+            · obtain ⟨v1, hv1, iv1⟩ := NativeIdentity_eq_spec ing eg
+              obtain ⟨v2, hv2, iv2⟩ := NativeIdentity_eq_spec d ing
+              by_cases hie : ing = eg
+              · have hv1t : v1 = true := iv1.mpr hie
+                subst hv1t
+                by_cases hdi : d = ing
+                · have hv2t : v2 = true := iv2.mpr hdi
+                  subst hv2t
+                  by_cases hal : 0 < ing.alignment.val
+                  · have hal' : ing.alignment > 0#u32 := by
+                      simp [gt_iff_lt, UScalar.lt_equiv]; exact hal
+                    by_cases hi : x.val ≤ i.val
+                    · have hge : i ≥ x := by simp [UScalar.le_equiv]; exact hi
+                      subst hdi; subst hie
+                      cases hpi : ρ.descriptor.path.ingress <;>
+                        cases hpe : ρ.descriptor.path.egress <;>
+                        cases hpa : ρ.descriptor.path.loan_access <;>
+                        simp [hdn, hv1, hal', hal, hge, hi, hpi, hpe, hpa, absLeg, absAccess]
+                    · have hge : ¬ i ≥ x := by simp [UScalar.le_equiv]; omega
+                      simp [hdn, hin, hv1, hv2, hal', hge, hi]
+                  · have hal' : ¬ ing.alignment > 0#u32 := by
+                      simp [gt_iff_lt, UScalar.lt_equiv]; omega
+                    simp [hdn, hin, hv1, hv2, hal', hal]
+                · have hv2f : v2 = false := by cases v2 <;> simp_all
+                  subst hv2f
+                  simp [hdn, hin, hv1, hv2, hdi]
+              · have hv1f : v1 = false := by cases v1 <;> simp_all
+                subst hv1f
+                simp [hdn, hin, hv1, hie]
+            · simp [hdn, hin]
+          · simp [hdn]
 
 theorem ForwardRoute_check_body_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
     (hr : RouteMatches key ρ r) (b : carrier.CarrierBody) (p : Payload) (hb : BodyMatches b p) :
-    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧ refusalOf o = checkPayload r p := by
+    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧
+      refusalOf o =
+        match r.ingressNative, r.egressNative with
+        | some ingressId, some egressId => checkNative r r.declaredNative ingressId egressId p
+        | _, _ => checkNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ p := by
   refine ⟨_, check_body_eq ρ b, ?_⟩
-  unfold checkPayload checkBodyModel
+  have or_native : ∀ (cond : Bool),
+      ((if cond = true then (none : Option Cause) else some .native) <|> some .native) =
+        some .native := by
+    intro cond; cases cond <;> rfl
+  unfold checkNative checkPayload checkBodyModel
   cases hb with
-  | absent => rfl
+  | absent =>
+    cases r.ingressNative <;> cases r.egressNative <;> rfl
   | serialized e l bs _ =>
     rw [hr.encoding]
-    rcases ρ.descriptor.payload.encoding_filter with _ | filt
-    · rfl
-    · simp only [Option.map_some]
-      have := mem_map_toU16 (acceptedOf filt) e
-      by_cases h : e ∈ acceptedOf filt
-      · have h' := this.mpr h; simp [h, h', refusalOf]
-      · have h' : ¬ toU16 e ∈ (acceptedOf filt).map toU16 := fun x => h (this.mp x)
-        simp only [h, ite_false, refusalOf, absCause]
-        rw [ite_eq_right (by simpa using h')]
+    cases r.ingressNative <;> cases r.egressNative
+    all_goals
+      rcases ρ.descriptor.payload.encoding_filter with _ | filt
+      · rfl
+      · simp only [Option.map_some]
+        have := mem_map_toU16 (acceptedOf filt) e
+        by_cases h : e ∈ acceptedOf filt
+        · have h' := this.mpr h; simp [h, h', refusalOf]
+        · have h' : ¬ toU16 e ∈ (acceptedOf filt).map toU16 := fun x => h (this.mp x)
+          simp only [h, ite_false, refusalOf, absCause]
+          rw [ite_eq_right (by simpa using h')]
   | loaned n x i s =>
     unfold Route.legs
-    rw [hr.names, ← hr.ingress, ← hr.egress, ← hr.access]
-    rcases hrep : ρ.descriptor.payload.representation with _ | rep
-    · simp [refusalOf, absCause]
-    · by_cases hrn : rep = n
-      · subst hrn
-        by_cases hi : x.val ≤ i.val
-        · cases ρ.descriptor.path.ingress <;> cases ρ.descriptor.path.egress <;>
-            cases ρ.descriptor.path.loan_access <;>
-            simp [hi, absLeg, absAccess, Binding.storage, refusalOf, absCause]
-        · simp [hi, refusalOf, absCause]
-      · have : ¬ rep.val = n.val := fun e => hrn (UScalar.eq_of_val_eq e)
-        simp [hrn, this, refusalOf, absCause]
+    rw [hr.names, hr.declaredNative, hr.ingressNative, hr.egressNative,
+      ← hr.ingress, ← hr.egress, ← hr.access]
+    rcases hd : ρ.descriptor.payload.declared_native with _ | d
+    · rcases hing : ρ.descriptor.path.ingress_native with _ | ing <;>
+        rcases heg : ρ.descriptor.path.egress_native with _ | eg <;>
+        simp [refusalOf, absCause]
+    · rcases hing : ρ.descriptor.path.ingress_native with _ | ing
+      · simp only [Option.map_none, Option.map_some, Option.toList_some, refusalOf, absCause,
+          Bool.false_eq_true, false_and, ite_false, List.contains_nil, Bool.and_false,
+          Nat.lt_irrefl, decide_false]
+        exact (or_native _).symm
+      · rcases heg : ρ.descriptor.path.egress_native with _ | eg
+        · simp only [Option.map_none, Option.map_some, Option.toList_some, refusalOf, absCause,
+            Bool.false_eq_true, false_and, ite_false, List.contains_nil, Bool.and_false,
+            Nat.lt_irrefl, decide_false]
+          exact (or_native _).symm
+        · simp only [Option.map_some, Option.toList_some, List.contains_cons, List.contains_nil,
+            Bool.or_false]
+          by_cases hdn : d.name = n
+          · by_cases hin : ing.name = n
+            · by_cases hie : ing = eg
+              · by_cases hdi : d = ing
+                · by_cases hal : 0 < ing.alignment.val
+                  · by_cases hi : x.val ≤ i.val
+                    · subst hdn; subst hie; subst hdi
+                      cases ρ.descriptor.path.ingress <;> cases ρ.descriptor.path.egress <;>
+                        cases ρ.descriptor.path.loan_access <;>
+                        simp [hi, hal, absLeg, absAccess, absNativeIdentity, Binding.storage,
+                          refusalOf, absCause]
+                    · simp [hi, refusalOf, absCause]
+                  · simp only [hal, and_false, decide_false, Bool.false_eq_true, false_and,
+                      ite_false, refusalOf, absCause, absNativeIdentity, Bool.and_false]
+                    exact (or_native _).symm
+                · have hne : (absNativeIdentity ing == absNativeIdentity d) = false :=
+                    beq_eq_false_iff_ne.mpr (fun h => hdi ((absNativeIdentity_inj ing d).mp h).symm)
+                  simp only [hdi, false_and, and_false, decide_false, Bool.false_eq_true,
+                    ite_false, refusalOf, absCause, hne, Bool.and_false, Bool.false_and]
+                  exact (or_native _).symm
+              · have hne : (absNativeIdentity ing == absNativeIdentity eg) = false :=
+                  beq_eq_false_iff_ne.mpr (fun h => hie ((absNativeIdentity_inj ing eg).mp h))
+                simp only [hie, false_and, and_false, decide_false, Bool.false_eq_true, ite_false,
+                  refusalOf, absCause, hne, Bool.and_false, Bool.false_and]
+                exact (or_native _).symm
+            · have hne : (ing.name.val == n.val) = false :=
+                beq_eq_false_iff_ne.mpr (fun h => hin (UScalar.eq_of_val_eq h))
+              simp only [hin, false_and, and_false, decide_false, Bool.false_eq_true, ite_false,
+                refusalOf, absCause, absNativeIdentity, hne, Bool.false_and]
+              exact (or_native _).symm
+          · have hne : n.val ≠ d.name.val := fun h => hdn (UScalar.eq_of_val_eq h).symm
+            simp [hdn, hne, refusalOf, absCause]
 
 /-! ## Static limits and refusal -/
 
@@ -347,7 +430,11 @@ theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
     (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
     (hk : key f.source = key r.source → f.source = r.source) :
-    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧ refusalOf o = limits r f := by
+    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧
+      refusalOf o =
+        match r.ingressNative, r.egressNative with
+        | some ingressId, some egressId => limitsNative r r.declaredNative ingressId egressId f
+        | _, _ => limitsNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ f := by
   refine ⟨_, limits_eq ρ c, ?_⟩
   obtain ⟨w, hw, hwv⟩ := OpaqueCarrier_header_width_spec key r f c hc
   rw [header_width_eq] at hw
@@ -365,35 +452,43 @@ theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
   rw [ForwardRoute_reserves_eq] at hres
   simp only [Result.ok.injEq] at hres
   have hmeta := metadata_supported_refines key r f c hc
-  unfold limitsModel limits limitsUnder
-  unfold reserves at hres
-  simp only [hres, hmeta, hc.envelope, hc.fields, hc.token, hr.envelopeSlots, hr.maxPayload,
-    hr.maxToken, hwv, hszv]
-  cases hsrc : (f.source == r.source)
-  · have hb' : (f.source != r.source) = true := by simp [bne, hsrc]
-    simp [hb', refusalOf, absCause]
-  · have hb' : (f.source != r.source) = false := by simp [bne, hsrc]
-    simp only [hb', true_and, Bool.true_and, Bool.true_eq_false, ite_false, decide_eq_true_eq, gt_iff_lt]
-    by_cases h1 : r.envelopeSlots < headerWidth f
-    · simp [h1, refusalOf, absCause]
-    · simp only [h1, ite_false]
-      cases he : envelope f
-      · simp [refusalOf, absCause]
-      · by_cases h2 : r.envelopeSlots < width f
-        · simp [h2, refusalOf, absCause]
-        · cases hm : metadataOK r.semantics r f
+  have hstep : ∀ declared (ing eg : NativeIdentity),
+      refusalOf (checkBodyModel ρ c.payload) = checkNative r declared ing eg f.payload →
+      refusalOf (limitsModel ρ c) = limitsNative r declared ing eg f := by
+    intro declared ing eg hcn
+    unfold limitsModel limitsNative limitsNativeUnder
+    unfold reserves at hres
+    simp only [hres, hmeta, hc.envelope, hc.fields, hc.token, hr.envelopeSlots, hr.maxPayload,
+      hr.maxToken, hwv, hszv]
+    cases hsrc : (f.source == r.source)
+    · have hb' : (f.source != r.source) = true := by simp [bne, hsrc]
+      simp [hb', refusalOf, absCause]
+    · have hb' : (f.source != r.source) = false := by simp [bne, hsrc]
+      simp only [hb', true_and, Bool.true_and, Bool.true_eq_false, ite_false, decide_eq_true_eq, gt_iff_lt]
+      by_cases h1 : r.envelopeSlots < headerWidth f
+      · simp [h1, refusalOf, absCause]
+      · simp only [h1, ite_false]
+        cases he : envelope f
+        · simp [refusalOf, absCause]
+        · by_cases h2 : r.envelopeSlots < width f
           · simp [h2, refusalOf, absCause]
-          · simp only [h2, ite_false, Bool.not_true, Bool.false_or, Bool.true_eq_false, false_or, decide_false, Bool.false_eq_true]
-            rw [← hcbr]
-            rcases checkBodyModel ρ c.payload with u | e
-            · by_cases h3 : r.maxPayload < f.payload.size <;>
-                by_cases h4 : r.maxToken < (f.token.getD []).length <;>
-                simp [h3, h4, refusalOf, absCause]
-            · simp [refusalOf]
+          · cases hm : metadataOK r.semantics r f
+            · simp [h2, refusalOf, absCause]
+            · simp only [h2, ite_false, Bool.not_true, Bool.false_or, Bool.true_eq_false, false_or, decide_false, Bool.false_eq_true]
+              rw [← hcn]
+              rcases checkBodyModel ρ c.payload with u | e
+              · by_cases h3 : r.maxPayload < f.payload.size <;>
+                  by_cases h4 : r.maxToken < (f.token.getD []).length <;>
+                  simp [h3, h4, refusalOf, absCause]
+              · simp [refusalOf]
+  cases hi : r.ingressNative <;> cases he : r.egressNative <;>
+    simp only [hi, he] at hcbr ⊢ <;>
+    exact hstep _ _ _ hcbr
 
-theorem limits_none_metadata (r : Route) (f : Frame) (h : limits r f = none) :
+theorem limitsNative_none_metadata (r : Route) (declared : List NativeIdentity)
+    (ing eg : NativeIdentity) (f : Frame) (h : limitsNative r declared ing eg f = none) :
     metadataOK r.semantics r f = true := by
-  unfold limits limitsUnder at h
+  unfold limitsNative limitsNativeUnder at h
   split_ifs at h <;> simp_all
 
 theorem ForwardRoute_check_frame_spec (key : Uri → Std.U64)
@@ -402,16 +497,22 @@ theorem ForwardRoute_check_frame_spec (key : Uri → Std.U64)
     (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ o, routing.ForwardRoute.impl.check_frame ρ c gate wall = ok o ∧
-      refusalOf o = refusal r (isClosed gate) (wall.map (·.val)) f := by
+      refusalOf o = routeRefusal r (isClosed gate) (wall.map (·.val)) f := by
   have hx := expiry_refines key r f c hc wall
   obtain ⟨lo, hlo, hlor⟩ := ForwardRoute_check_limits_spec key ρ r hr f c hc hk
-  unfold refusal routing.ForwardRoute.impl.check_frame
+  unfold routeRefusal refusalNative routing.ForwardRoute.impl.check_frame
   rw [← hx, expiry_eq]
   rcases expiryModel c wall with _ | e
   · cases gate with
-    | Closed => exact ⟨.Err .Gated, by simp, rfl⟩
-    | Open => exact ⟨lo, by simp [hlo], by simpa [refusalOf, isClosed] using hlor⟩
-  · exact ⟨.Err e, by simp, rfl⟩
+    | Closed =>
+      refine ⟨.Err .Gated, by simp, ?_⟩
+      cases r.ingressNative <;> cases r.egressNative <;> rfl
+    | Open =>
+      refine ⟨lo, by simp [hlo], ?_⟩
+      cases hi : r.ingressNative <;> cases he : r.egressNative <;>
+        simpa [refusalOf, isClosed, hi, he] using hlor
+  · refine ⟨.Err e, by simp, ?_⟩
+    cases r.ingressNative <;> cases r.egressNative <;> rfl
 
 /-- Admission returns the checked placement exactly when the spec refuses nothing, and the
 placement is the spec transfer plan; otherwise it returns the spec refusal cause. -/
@@ -421,7 +522,7 @@ theorem ForwardRoute_admit_spec (key : Uri → Std.U64)
     (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ v, routing.ForwardRoute.impl.admit ρ c gate wall = ok v ∧
-      match v, refusal r (isClosed gate) (wall.map (·.val)) f with
+      match v, routeRefusal r (isClosed gate) (wall.map (·.val)) f with
       | .Ok p, none => PlacementMatches p (transfer r f)
       | .Err e, some why => absCause e = why
       | _, _ => False := by
@@ -433,13 +534,20 @@ theorem ForwardRoute_admit_spec (key : Uri → Std.U64)
       ρ.descriptor.path.output_layout), by simp [placement_eq], ?_⟩
     simp only [refusalOf] at hor ⊢
     apply placement_refines key r f c hc _ _ _ hr.egress hr.access hr.outputLayout
-    apply limits_none_metadata
-    unfold refusal at hor
-    split at hor
-    · cases hor
-    · split at hor
-      · cases hor
-      · exact hor.symm
+    have hmeta : ∀ declared (ing eg : NativeIdentity),
+        refusalNative r declared ing eg (isClosed gate) (wall.map (·.val)) f = none →
+        metadataOK r.semantics r f = true := by
+      intro declared ing eg href
+      unfold refusalNative at href
+      split at href
+      · cases href
+      · split at href
+        · cases href
+        · exact limitsNative_none_metadata r declared ing eg f href
+    unfold routeRefusal at hor
+    cases hi : r.ingressNative <;> cases he : r.egressNative <;>
+      simp only [hi, he] at hor
+    all_goals exact hmeta _ _ _ hor.symm
   · exact ⟨.Err e, by simp, rfl⟩
 
 /-! ## Declared closures -/

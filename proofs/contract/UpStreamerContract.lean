@@ -4,8 +4,9 @@ import UpStreamerCore.Proofs.Headline
 /-! # Frozen `lake comparator` challenge contract for `up-streamer-core`
 
 This standalone library sits strictly outside `UpStreamerCoreAllProofs` and `defaultTargets` in
-`proofs/lakefile.toml`. Its `sorry` stubs freeze 54 headline refinement statements across
-carrier `is_uprotocol` screening and expiry, forwarding routes and loss accounting, bounded
+`proofs/lakefile.toml`. Its `sorry` stubs freeze 55 headline refinement statements across
+carrier `is_uprotocol` screening and expiry, forwarding routes (`NativeIdentity`/`routeRefusal`),
+transport report failure status (`Return.failureStatus`), and loss accounting, bounded
 queue admission/eviction/retention, routing slot reservation, kernel transitions, unreserved
 overflow latching, and worker watchdog budget exhaustion so stock
 `lake comparator --config comparator.json --paranoid` rejects any weakened, missing, or
@@ -81,14 +82,22 @@ theorem encoding_filter_accepts_refines {M E : Std.Usize} (key : Uri → Std.U64
 theorem forward_route_check_body_refines {M E : Std.Usize} (key : Uri → Std.U64)
     (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r)
     (b : carrier.CarrierBody) (p : Payload) (hb : BodyMatches b p) :
-    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧ refusalOf o = checkPayload r p := by
+    ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧
+      refusalOf o =
+        match r.ingressNative, r.egressNative with
+        | some ingressId, some egressId => checkNative r r.declaredNative ingressId egressId p
+        | _, _ => checkNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ p := by
   sorry
 
 theorem forward_route_check_limits_refines {M E : Std.Usize} (key : Uri → Std.U64)
     (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
     (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
     (hk : key f.source = key r.source → f.source = r.source) :
-    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧ refusalOf o = limits r f := by
+    ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧
+      refusalOf o =
+        match r.ingressNative, r.egressNative with
+        | some ingressId, some egressId => limitsNative r r.declaredNative ingressId egressId f
+        | _, _ => limitsNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ f := by
   sorry
 
 theorem forward_route_check_frame_refines {M E : Std.Usize} (key : Uri → Std.U64)
@@ -97,7 +106,7 @@ theorem forward_route_check_frame_refines {M E : Std.Usize} (key : Uri → Std.U
     (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ o, routing.ForwardRoute.impl.check_frame ρ c gate wall = ok o ∧
-      refusalOf o = refusal r (isClosed gate) (wall.map (·.val)) f := by
+      refusalOf o = routeRefusal r (isClosed gate) (wall.map (·.val)) f := by
   sorry
 
 theorem forward_route_admit_refines {M E : Std.Usize} (key : Uri → Std.U64)
@@ -106,7 +115,7 @@ theorem forward_route_admit_refines {M E : Std.Usize} (key : Uri → Std.U64)
     (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ v, routing.ForwardRoute.impl.admit ρ c gate wall = ok v ∧
-      match v, refusal r (isClosed gate) (wall.map (·.val)) f with
+      match v, routeRefusal r (isClosed gate) (wall.map (·.val)) f with
       | .Ok p, none => PlacementMatches p (transfer r f)
       | .Err e, some why => absCause e = why
       | _, _ => False := by
@@ -151,6 +160,12 @@ theorem forward_attempt_plan_refines {M E : Std.Usize} (key : Uri → Std.U64)
       a.loan.map (fun k => (k.route.val, k.ordinal.val, k.attempt.val)) =
         (attempt r ordinal.val f n.val).slot ∧
       a.copies.val = (attempt r ordinal.val f n.val).copies := by
+  sorry
+
+theorem forward_report_failure_status_refines (rep : forwarding.ForwardReport) (ret : Return)
+    (h : absReport rep = ret) :
+    ∃ o, forwarding.ForwardReport.impl.failure_status rep = ok o ∧
+      o.map absStatus = ret.failureStatus := by
   sorry
 
 theorem loss_counters_covers_refines (lc : forwarding.LossCounters) (r : Route)

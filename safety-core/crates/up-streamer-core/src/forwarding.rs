@@ -200,7 +200,8 @@ pub enum ForwardReport {
 
 impl ForwardReport {
     /// Status that decides a failed report, or `None` for a success. A lost
-    /// acknowledgment reports `Unavailable`.
+    /// acknowledgment reports `Unknown` (uncertain physical exposure; never
+    /// silently mapped to `Unavailable`).
     ///
     /// # Examples
     ///
@@ -210,14 +211,14 @@ impl ForwardReport {
     ///
     /// assert_eq!(ForwardReport::Success.failure_status(), None);
     /// let lost = ForwardReport::AckLost.failure_status();
-    /// assert_eq!(lost.map(RefusalCode::code), Some(UCode::Unavailable));
+    /// assert_eq!(lost.map(RefusalCode::code), Some(UCode::Unknown));
     /// ```
     #[must_use]
     pub const fn failure_status(&self) -> Option<RefusalCode> {
         match self {
             ForwardReport::Success => None,
             ForwardReport::Failure { status } => Some(*status),
-            ForwardReport::AckLost => RefusalCode::from_code(UCode::Unavailable),
+            ForwardReport::AckLost => RefusalCode::from_code(UCode::Unknown),
         }
     }
 }

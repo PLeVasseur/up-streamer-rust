@@ -13,11 +13,11 @@ use up_streamer_core::{
     AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
     CoverageChange, EgressDecoding, EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt,
     ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, LoanAccess,
-    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, OpaqueCarrier, OverflowStrategy,
-    PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError,
-    RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
-    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
-    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier,
+    OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
+    ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
+    RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
+    SettlementState, UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
 };
 
 /// Fails to compile unless each type meets every listed bound.
@@ -66,7 +66,8 @@ assert_impl!(
     AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
     CoverageChange, EgressDecoding, EncodingFilter<2>, EnvelopeCheck, FailedSubmit, ForwardAttempt,
     ForwardDisposition, ForwardError, ForwardQueue<4>, ForwardReport, ForwardRoute<2, 2>,
-    LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, OpaqueCarrier,
+    LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity,
+    OpaqueCarrier,
     OverflowStrategy, PayloadPolicy<2>, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
     ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
     RouteConfigError, RouteDescriptor<2, 2>, RouteError, RouteGate, RouteLimits, RoutePath,
@@ -88,7 +89,8 @@ assert_small_copy!(
     AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
     CoverageChange, EgressDecoding, EnvelopeCheck, FailedSubmit, ForwardAttempt,
     ForwardDisposition, ForwardError, ForwardReport, LoanAccess, MetadataEvidence, MetadataReuse,
-    MetadataSource, OverflowStrategy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
+    MetadataSource, NativeIdentity, OverflowStrategy, ProtectionClaim, QueueCapacity, QueueError,
+    QueuePolicy,
     ReservationError, RetryCodes, RetryPolicy, RouteAdmission, RouteClosure, RouteConfigError,
     RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, WatchdogError
     => 64
@@ -154,11 +156,13 @@ fn route(id: u32, source: u64, retention: usize, capacity: usize) -> RouteDescri
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: None,
+            declared_native: None,
             encoding_filter: Some(EncodingFilter {
                 filter: 6,
                 accepted: [Some(2), None],

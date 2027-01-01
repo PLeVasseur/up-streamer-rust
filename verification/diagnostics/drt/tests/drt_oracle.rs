@@ -86,7 +86,7 @@ fn drt_corpus_and_comparator_negative_control() -> Result<(), String> {
         ("route declares=0", "route ", 9, "0"),
         // forwarding: col 2=repStatus, 3=retryDisp, 4=failDisp, 5=victimCause, 8=covers
         ("forwarding report success none", "forwarding ", 2, "none"),
-        ("forwarding report ack_lost 14", "forwarding ", 2, "14"),
+        ("forwarding report ack_lost 2", "forwarding ", 2, "2"),
         ("forwarding retry retain", "forwarding ", 3, "retain"),
         ("forwarding fail retain", "forwarding ", 4, "retain"),
         (

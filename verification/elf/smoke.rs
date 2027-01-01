@@ -12,11 +12,11 @@ use up_streamer_core::{
     CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange, EgressDecoding,
     EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError,
     ForwardQueue, ForwardReport, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, MetadataSource, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim,
-    QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes, RetryPolicy,
-    ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError, RouteDescriptor,
-    RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, UStreamerKernel,
-    ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
+    ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes,
+    RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
+    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
+    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
 };
 
 /// The parent slice's fixed sizes, now one deployment's choice.
@@ -90,17 +90,24 @@ fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
 
 fn descriptor(id: u32, source: u64) -> Descriptor {
     let codes = RetryCodes::new().including(UCode::Unavailable);
+    let native = Some(NativeIdentity {
+        name: 9,
+        encoding: 1,
+        alignment: 8,
+    });
     RouteDescriptor {
         id,
         source,
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: native,
+            egress_native: native,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: Some(9),
+            declared_native: native,
             encoding_filter: None,
         },
         limits: RouteLimits {
@@ -656,7 +663,7 @@ fn reports_and_buckets(check: &mut dyn FnMut(&'static str, bool)) {
     );
     check(
         "reports_and_buckets",
-        ForwardReport::AckLost.failure_status() == Some(unavailable()),
+        ForwardReport::AckLost.failure_status() == Some(refused(UCode::Unknown)),
     );
     let bucket = ForwardError::Failed {
         status: refused(UCode::Unknown),
@@ -1491,7 +1498,7 @@ fn other_sizes(check: &mut dyn FnMut(&'static str, bool)) {
             source: d.source,
             path: d.path,
             payload: PayloadPolicy {
-                representation: None,
+                declared_native: None,
                 encoding_filter: None,
             },
             limits: d.limits,

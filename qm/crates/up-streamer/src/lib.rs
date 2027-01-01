@@ -262,11 +262,13 @@ impl StreamerEngine {
             path: RoutePath {
                 ingress: CarrierLeg::Bytes,
                 egress: CarrierLeg::Bytes,
+                ingress_native: None,
+                egress_native: None,
                 loan_access: LoanAccess::Invalid,
                 output_layout: 0,
             },
             payload: PayloadPolicy {
-                representation: None,
+                declared_native: None,
                 encoding_filter: Some(EncodingFilter {
                     filter: ENCODING_FILTER_ID,
                     accepted: [Some(config.allowed_encoding)],
@@ -424,7 +426,7 @@ impl StreamerEngine {
                         // discard via kernel disposition, and release once.
                         self.egress_retired = true;
                         let report = ForwardReport::AckLost;
-                        let status = report.failure_status().unwrap_or(RefusalCode::UNAVAILABLE);
+                        let status = report.failure_status().unwrap_or(RefusalCode::UNKNOWN);
                         let gate = self.kernel.gate(route).map_err(StreamerError::from)?;
                         let disposition = failure_disposition(
                             &self.route,
@@ -616,7 +618,7 @@ mod tests {
                 error: "egress failed",
                 ..
             } if cause == ForwardError::Failed {
-                status: RefusalCode::UNAVAILABLE,
+                status: RefusalCode::UNKNOWN,
             }
         ));
         assert!(engine.is_egress_retired());

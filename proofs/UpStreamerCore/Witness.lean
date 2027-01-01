@@ -36,9 +36,16 @@ def uuid : Id := { high := 65564672, low := 0x8000000000000000 }
 def frame : Frame :=
   { id := uuid, kind := .publish, source := src, ttl := 50, payload := .serialized 1 [1, 2, 3] }
 
+/-- Concrete full native identity bound to `route`. -/
+def nativeId : NativeIdentity := ⟨9, 1, 8⟩
+
+/-- Rust native identity matching `nativeId`. -/
+def rustNativeId : carrier.NativeIdentity := ⟨9#u64, 1#u16, 8#u32⟩
+
 /-- The spec route: slot to slot, two retained reservations, eviction of the oldest, filter 6. -/
 def route : Route :=
   { id := 1, source := src, ingress := .slot, egress := .slot, names := [9],
+    declaredNative := [nativeId], ingressNative := some nativeId, egressNative := some nativeId,
     encoding := some (6, [1]), maxPayload := 64, maxToken := 8, retries := 1, overflow := .oldest,
     capacity := 5, monitors := [7], transient := [.unavailable], eligible := [.unavailable] }
 
@@ -54,8 +61,10 @@ def filter6 : config.EncodingFilter 1#usize :=
 /-- The Rust descriptor of `route`. -/
 def descriptor : config.RouteDescriptor 1#usize 1#usize :=
   { id := 1#u32, source := 5#u64
-    path := { ingress := .Slot, egress := .Slot, loan_access := .Held, output_layout := 0#u32 }
-    payload := { representation := some 9#u64, encoding_filter := some filter6 }
+    path :=
+      { ingress := .Slot, egress := .Slot, ingress_native := some rustNativeId,
+        egress_native := some rustNativeId, loan_access := .Held, output_layout := 0#u32 }
+    payload := { declared_native := some rustNativeId, encoding_filter := some filter6 }
     limits := { max_payload := 64#u64, max_token := 8#u32, envelope_fields := 12#u8 }
     retry := { retries := 1#u8, transient := codes, eligible := codes }
     queue := { retention := 2#usize, capacity := 5#usize, overflow := .Oldest }
@@ -79,6 +88,9 @@ theorem route_matches : RouteMatches key fwdRoute route where
   access := rfl
   outputLayout := rfl
   names := rfl
+  declaredNative := rfl
+  ingressNative := rfl
+  egressNative := rfl
   encoding := rfl
   maxPayload := rfl
   maxToken := rfl
@@ -412,6 +424,10 @@ theorem ForwardAttempt_plan_w :
 theorem ForwardReport_failure_status_w :
     type_of% (ForwardReport_failure_status_spec (.Failure unavailable) (.failure .unavailable) rfl) :=
   ForwardReport_failure_status_spec (.Failure unavailable) (.failure .unavailable) rfl
+
+theorem ForwardReport_ack_lost_w :
+    type_of% (ForwardReport_failure_status_spec .AckLost .ackLost rfl) :=
+  ForwardReport_failure_status_spec .AckLost .ackLost rfl
 
 theorem ForwardError_bucket_w :
     type_of% (ForwardError_bucket_spec (.RetentionFull unavailable)) :=

@@ -15,11 +15,13 @@ fn sample_descriptor() -> RouteDescriptor<2, 1> {
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
         },
         limits: RouteLimits {

@@ -335,10 +335,10 @@ def IngestOutcome (L L' : routing.RouteLane S R M E) (r : Route) (s : State) (f 
     (cap : queue.QueueCapacity) (wall : Option Nat) (res : routing.RouteAdmission) : Prop :=
   (deferred L r s cap → res = .Deferred L.route.descriptor.id) ∧
   (¬ deferred L r s cap →
-    (∀ why, refusal r s.gate.isSome wall f = some why →
+    (∀ why, routeRefusal r s.gate.isSome wall f = some why →
       ∃ e, res = .Refused L.route.descriptor.id L.next e ∧ absCause e = why ∧
         ∃ b, forwarding.LossCounters.impl.record L.losses e = ok (b, L'.losses)) ∧
-    (refusal r s.gate.isSome wall f = none →
+    (routeRefusal r s.gate.isSome wall f = none →
       ∃ p, PlacementMatches p (transfer r f) ∧
         (cap = .Available → res = .Admitted L.route.descriptor.id L.next p) ∧
         (cap = .Full → hasRoom r s s.next = true → res = .Parked L.route.descriptor.id L.next p) ∧

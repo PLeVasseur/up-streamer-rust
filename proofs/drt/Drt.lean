@@ -10,7 +10,7 @@ Standalone `lake exe` target strictly outside `UpStreamerCoreAllProofs` and `def
 (zero `IO` in proof modules). Reads deterministic test vectors on stdin and emits one verdict line
 per vector computed directly from live `UPProtocol.Spec.Execution.Wire`,
 `UPProtocol.Spec.Execution.Carrier`, and `UPProtocol.Spec.Execution.Streamer`
-(`up-spec-lean4` `v0.12.1`).
+(`up-spec-lean4` `v0.12.3`).
 -/
 
 open UPProtocol UPProtocol.Execution UPProtocol.Execution.Streamer
@@ -346,38 +346,59 @@ private def hasMonitorGap : List (Option Nat) → Bool
   | none :: some _ :: _ => true
   | _ :: rest => hasMonitorGap rest
 
+private def parseOptNative (tok : String) : Except String (Option NativeIdentity) := do
+  if tok == "-" then return none
+  let parts := tok.splitOn "," |>.toArray
+  if parts.size != 3 then throw s!"invalid native identity: {tok}"
+  let name ← parseU64 parts[0]!
+  let enc ← parseU16 parts[1]!
+  let align ← parseU32 parts[2]!
+  return some ⟨name.toNat, enc, align.toNat⟩
+
+private def routeCheckBody (r : Route) (p : Payload) : Option Cause :=
+  match r.ingressNative, r.egressNative with
+  | some ingressId, some egressId => checkNative r r.declaredNative ingressId egressId p
+  | _, _ => checkNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ p
+
+private def routeLimits (r : Route) (f : Frame) : Option Cause :=
+  match r.ingressNative, r.egressNative with
+  | some ingressId, some egressId => limitsNative r r.declaredNative ingressId egressId f
+  | _, _ => limitsNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ f
+
 private def parseRoute (tok : String) : Except String RawRoute := do
   let parts := tok.splitOn ":" |>.toArray
-  if parts.size != 18 then throw s!"invalid route (expected 18 parts): {tok}"
+  if parts.size != 20 then throw s!"invalid route (expected 20 parts): {tok}"
   let rid ← parseU32 parts[0]!
   let srcKey ← parseNat parts[1]!
   let ingress ← parseLeg parts[2]!
   let egress ← parseLeg parts[3]!
-  let access ← parseAccess parts[4]!
-  let outLayout ← parseU32 parts[5]!
-  let reprOpt ← parseOptNat parts[6]!
+  let ingressNative ← parseOptNative parts[4]!
+  let egressNative ← parseOptNative parts[5]!
+  let access ← parseAccess parts[6]!
+  let outLayout ← parseU32 parts[7]!
+  let declaredNative ← parseOptNative parts[8]!
   let encFilt ←
-    if parts[7]! == "-" then pure none
+    if parts[9]! == "-" then pure none
     else do
-      let ep := parts[7]!.splitOn "," |>.toArray
-      if ep.size != 4 then throw s!"invalid encoding filter: {parts[7]!}"
+      let ep := parts[9]!.splitOn "," |>.toArray
+      if ep.size != 4 then throw s!"invalid encoding filter: {parts[9]!}"
       let fid ← parseU32 ep[0]!
       let mut acc : List UInt16 := []
       for idx in [1, 2, 3] do
         if ep[idx]! != "-" then
           acc := acc ++ [← parseU16 ep[idx]!]
       pure (some (fid.toNat, acc))
-  let maxPayload ← parseU64 parts[8]!
-  let maxToken ← parseU32 parts[9]!
-  let envSlots ← parseU8 parts[10]!
-  let retries ← parseU8 parts[11]!
-  let transMask ← parseU32 parts[12]!
-  let eligMask ← parseU32 parts[13]!
-  let retention ← parseNat parts[14]!
-  let capacity ← parseNat parts[15]!
-  let overflow ← parseOverflow parts[16]!
-  let mp := parts[17]!.splitOn "," |>.toArray
-  if mp.size != 2 then throw s!"invalid monitors: {parts[17]!}"
+  let maxPayload ← parseU64 parts[10]!
+  let maxToken ← parseU32 parts[11]!
+  let envSlots ← parseU8 parts[12]!
+  let retries ← parseU8 parts[13]!
+  let transMask ← parseU32 parts[14]!
+  let eligMask ← parseU32 parts[15]!
+  let retention ← parseNat parts[16]!
+  let capacity ← parseNat parts[17]!
+  let overflow ← parseOverflow parts[18]!
+  let mp := parts[19]!.splitOn "," |>.toArray
+  if mp.size != 2 then throw s!"invalid monitors: {parts[19]!}"
   let m0 ← parseOptNat mp[0]!
   let m1 ← parseOptNat mp[1]!
   let monsRaw := [m0, m1]
@@ -389,7 +410,10 @@ private def parseRoute (tok : String) : Except String RawRoute := do
       egress := egress
       nativePath := access
       outputLayout := outLayout.toNat
-      names := reprOpt.toList
+      names := (declaredNative.map (·.name)).toList
+      declaredNative := declaredNative.toList
+      ingressNative := ingressNative
+      egressNative := egressNative
       encoding := encFilt
       maxPayload := maxPayload.toNat
       maxToken := maxToken.toNat
@@ -427,9 +451,9 @@ private def evalCarrier (tokens : Array String) : Except String String := do
   let expStr := match expiry f wall with
     | none => "ok"
     | some c => causeStr c
-  let reprList : List Nat := match f.payload with
-    | .native n _ _ _ => [n]
-    | _ => []
+  let nativeId : Option NativeIdentity := match f.payload with
+    | .native n _ _ _ => some ⟨n, 1, 8⟩
+    | _ => none
   let permRoute : Route :=
     { id := 1
       source := f.source
@@ -437,7 +461,10 @@ private def evalCarrier (tokens : Array String) : Except String String := do
       egress := egress
       nativePath := access
       outputLayout := outLayout.toNat
-      names := reprList
+      names := (nativeId.map (·.name)).toList
+      declaredNative := nativeId.toList
+      ingressNative := nativeId
+      egressNative := nativeId
       encoding := none
       maxPayload := u64Max
       maxToken := u32Max
@@ -450,7 +477,7 @@ private def evalCarrier (tokens : Array String) : Except String String := do
       capacity := 2
       monitors := []
       semantics := drtSemantics }
-  let admitStr ← match refusal permRoute false (some f.id.created) f with
+  let admitStr ← match routeRefusal permRoute false (some f.id.created) f with
     | some c => pure s!"err:{causeStr c}"
     | none =>
       let tr := transfer permRoute f
@@ -480,13 +507,13 @@ private def evalRoute (tokens : Array String) : Except String String := do
   let encAcc := match r.encoding with
     | none => "-"
     | some (_, ids) => bStr (ids.contains probeEnc)
-  let bodyStr := match checkPayload r f.payload with
+  let bodyStr := match routeCheckBody r f.payload with
     | none => "ok"
     | some c => s!"err:{causeStr c}"
-  let limStr := match limits r f with
+  let limStr := match routeLimits r f with
     | none => "ok"
     | some c => s!"err:{causeStr c}"
-  let refOpt := refusal r closed wall f
+  let refOpt := routeRefusal r closed wall f
   let frameStr := match refOpt with
     | none => "ok"
     | some c => s!"err:{causeStr c}"
@@ -545,10 +572,9 @@ private def evalForwarding (tokens : Array String) : Except String String := do
       transient := decodeCodeMask transMask.toNat
       eligible := decodeCodeMask eligMask.toNat
       semantics := drtSemantics }
-  let repStatusStr := match rep with
-    | .success => "none"
-    | .failure c => toString c.toNat
-    | .ackLost => toString UCode.unavailable.toNat
+  let repStatusStr := match rep.failureStatus with
+    | none => "none"
+    | some c => toString c.toNat
   let retryDec := failed r status hasRm fuel
   let ticket : Ticket := ⟨f, fuel, .invoked, transfer r f⟩
   let failDec := postFailure r closed ticket wall status hasRm
@@ -727,7 +753,7 @@ private def evalKernel (tokens : Array String) : Except String String := do
             pure s!"deferred:{r.id}"
           else
             let ord := s.next
-            match refusal r s.gate.isSome wall f with
+            match routeRefusal r s.gate.isSome wall f with
             | some why => pure s!"refused:{r.id}:{ord}:{causeStr why}"
             | none =>
               let tr := transfer r f

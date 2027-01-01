@@ -161,13 +161,6 @@ theorem ForwardAttempt_plan_spec (key : Uri → Std.U64) (ρ : routing.ForwardRo
   generalize f.payload = p at hb ⊢
   cases ρ.descriptor.path.egress <;> cases hb <;> simp [absLeg]
 
-/-- The status deciding a returned submit in `returned`: none for success, the failure code,
-or `unavailable` for a lost acknowledgment. -/
-def decidingStatus : Return → Option UCode
-  | .success => none
-  | .failure c => some c
-  | .ackLost => some .unavailable
-
 /-- Rust transport report to spec return. -/
 def absReport : forwarding.ForwardReport → Return
   | .Success => .success
@@ -183,7 +176,7 @@ theorem from_code_eq (c : up_core.status.UCode) :
 theorem ForwardReport_failure_status_spec (rep : forwarding.ForwardReport) (ret : Return)
     (h : absReport rep = ret) :
     ∃ o, forwarding.ForwardReport.impl.failure_status rep = ok o ∧
-      o.map absStatus = decidingStatus ret := by
+      o.map absStatus = ret.failureStatus := by
   subst h
   cases rep <;> exact ⟨_, by simp [forwarding.ForwardReport.impl.failure_status, from_code_eq]; rfl, rfl⟩
 

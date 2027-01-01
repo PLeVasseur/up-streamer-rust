@@ -31,11 +31,13 @@ fn descriptor<const M: usize, const E: usize>(
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: None,
             loan_access: LoanAccess::Held,
             output_layout: 0,
         },
         payload: PayloadPolicy {
-            representation: None,
+            declared_native: None,
             encoding_filter: None,
         },
         limits: RouteLimits {
@@ -240,7 +242,7 @@ fn downstream_composition() -> Result<(), Box<dyn Error>> {
     let status = ForwardReport::AckLost
         .failure_status()
         .ok_or("a lost acknowledgment decides a failure")?;
-    assert_eq!(Some(status), RefusalCode::from_code(UCode::Unavailable));
+    assert_eq!(Some(status), RefusalCode::from_code(UCode::Unknown));
     let submit = FailedSubmit {
         status,
         has_room: false,
@@ -252,10 +254,7 @@ fn downstream_composition() -> Result<(), Box<dyn Error>> {
     };
     kernel.discard(1, 0, cause)?;
     assert_eq!(losses_of(&kernel, 1)?.count(cause), 1);
-    assert_eq!(
-        cause.to_string(),
-        "no retention left to retry a failure: UNAVAILABLE"
-    );
+    assert_eq!(cause.to_string(), "next hop failed: UNKNOWN");
     kernel.release(1, 0)?;
     let refused: Box<dyn Error> = match kernel.release(1, 0) {
         Ok(()) => return Err("ordinal 0 was released twice".into()),

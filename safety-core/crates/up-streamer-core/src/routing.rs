@@ -176,7 +176,14 @@ impl<const M: usize, const E: usize> ForwardRoute<M, E> {
         frame.source() == self.descriptor.source
     }
 
-    /// Payload check. Only serialized carriers meet the encoding filter.
+    /// Payload check matching route-scoped native identity and encoding rules.
+    ///
+    /// Only serialized carriers meet the encoding filter. A loaned payload
+    /// requires a declared [`NativeIdentity`](crate::NativeIdentity), equal
+    /// positively aligned ingress and egress leg identities matching the loan's
+    /// `representation`, a fully initialized forwarded extent
+    /// (`initialized >= extent`), slot legs on both sides, and valid loan
+    /// access.
     ///
     /// # Errors
     ///
@@ -191,8 +198,23 @@ impl<const M: usize, const E: usize> ForwardRoute<M, E> {
                 initialized,
             } => {
                 let path = self.descriptor.path;
-                let declared = matches!(self.descriptor.payload.representation, Some(r) if r == *representation);
-                if declared
+                let identity_ok = match self.descriptor.payload.declared_native {
+                    Some(declared) => match path.ingress_native {
+                        Some(ingress_id) => match path.egress_native {
+                            Some(egress_id) => {
+                                declared.name == *representation
+                                    && ingress_id.name == *representation
+                                    && ingress_id == egress_id
+                                    && declared == ingress_id
+                                    && ingress_id.alignment > 0
+                            }
+                            None => false,
+                        },
+                        None => false,
+                    },
+                    None => false,
+                };
+                if identity_ok
                     && *initialized >= *extent
                     && matches!(path.ingress, CarrierLeg::Slot)
                     && matches!(path.egress, CarrierLeg::Slot)
@@ -1244,11 +1266,13 @@ mod tests {
             path: RoutePath {
                 ingress: CarrierLeg::Slot,
                 egress: CarrierLeg::Slot,
+                ingress_native: None,
+                egress_native: None,
                 loan_access: LoanAccess::Held,
                 output_layout: 0,
             },
             payload: PayloadPolicy {
-                representation: None,
+                declared_native: None,
                 encoding_filter: None,
             },
             limits: RouteLimits {
@@ -1325,11 +1349,13 @@ mod tests {
                 path: RoutePath {
                     ingress: CarrierLeg::Slot,
                     egress: CarrierLeg::Slot,
+                    ingress_native: None,
+                    egress_native: None,
                     loan_access: LoanAccess::Held,
                     output_layout: 0,
                 },
                 payload: PayloadPolicy {
-                    representation: None,
+                    declared_native: None,
                     encoding_filter: None,
                 },
                 limits: RouteLimits {

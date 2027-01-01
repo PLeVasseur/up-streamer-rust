@@ -5,7 +5,7 @@ import UpStreamerCore.Proofs.Lane
 # Lane ingest refines `receiveCore`
 
 `RouteLane_ingest_spec` carries `LaneMatches` from `s` to `receiveCore r s (.message f) …` for every
-capacity sample, and names the outcome: deferral, the refusal cause of `refusal`, the placement of
+capacity sample, and names the outcome: deferral, the refusal cause of `routeRefusal`, the placement of
 `transfer`, retention through `park`, and `park`'s eviction of the oldest runnable reservation.
 The lane defers in one case the spec has no word for: once its 64-bit ordinals are exhausted.
 -/
@@ -31,7 +31,7 @@ def freshTicket (r : Route) (f : Frame) : Ticket := ⟨f, r.retries, .preparing,
 /-- `receiveCore` past the capacity test and with nothing to refuse. -/
 theorem receiveCore_admits (r : Route) (s : State) (f : Frame) (cap : Capacity) (wall : Option Nat)
     (who : CounterOwner) (rev : Reverse) (hl : cap ≠ .leave) (hcap : s.occupied.length < r.capacity)
-    (href : refusal r s.gate.isSome wall f = none) :
+    (href : routeRefusal r s.gate.isSome wall f = none) :
     receiveCore r s (.message f) cap wall who rev =
       if cap = .full then park r (hold (takeSlot s (some f)) s.next (freshTicket r f)) s.next
         { freshTicket r f with fuel := r.retries + 1 } wall rev
@@ -45,7 +45,7 @@ theorem receiveCore_admits (r : Route) (s : State) (f : Frame) (cap : Capacity) 
 /-- `receiveCore` past the capacity test with a refusal cause. -/
 theorem receiveCore_refuses (r : Route) (s : State) (f : Frame) (cap : Capacity) (wall : Option Nat)
     (who : CounterOwner) (rev : Reverse) (hl : cap ≠ .leave) (hcap : s.occupied.length < r.capacity)
-    (why : Cause) (href : refusal r s.gate.isSome wall f = some why) :
+    (why : Cause) (href : routeRefusal r s.gate.isSome wall f = some why) :
     receiveCore r s (.message f) cap wall who rev =
       account r (takeSlot s (some f)) s.next (some f) why who rev := by
   have h1 : (cap == Capacity.leave) = false := by simpa using hl
@@ -121,17 +121,19 @@ theorem expiry_ne_encoding (f : Frame) (wall : Option Nat) (k : Nat) :
     | some now =>
       by_cases h2 : now > f.id.created + f.ttl.toNat <;> simp [h2]
 
-/-- Any refusal produced by `refusal` for route `r` lies in `r`'s loss-counter domain. -/
-theorem refusal_inDomain (r : Route) (closed : Bool) (wall : Option Nat) (f : Frame)
-    (why : Cause) (h : refusal r closed wall f = some why) : inDomain r why = true := by
+/-- Any refusal produced by `refusalNative` for route `r` lies in `r`'s loss-counter domain. -/
+theorem refusalNative_inDomain (r : Route) (declared : List NativeIdentity)
+    (ing eg : NativeIdentity) (closed : Bool) (wall : Option Nat) (f : Frame)
+    (why : Cause) (h : refusalNative r declared ing eg closed wall f = some why) :
+    inDomain r why = true := by
   cases why with
   | encoding k =>
-    unfold refusal at h
+    unfold refusalNative at h
     rcases hxp : expiry f wall with _ | e
     · rw [hxp] at h
       cases closed
       · simp only [Bool.false_eq_true, ite_false] at h
-        unfold limits limitsUnder at h
+        unfold limitsNative limitsNativeUnder at h
         by_cases h1 : (f.source == r.source && decide (headerWidth f > r.envelopeSlots)) = true
         · simp [h1] at h
         · simp only [h1, Bool.false_eq_true, ite_false] at h
@@ -146,13 +148,14 @@ theorem refusal_inDomain (r : Route) (closed : Bool) (wall : Option Nat) (f : Fr
               · simp only [h4, Bool.false_eq_true, ite_false] at h
                 cases hp : f.payload with
                 | absent =>
-                  simp only [checkPayload, hp] at h
+                  simp only [checkNative, checkPayload, hp] at h
                   split_ifs at h <;> cases h
                 | native n x i st =>
-                  simp only [checkPayload, hp] at h
+                  simp only [checkNative, checkPayload, hp, HOrElse.hOrElse, OrElse.orElse,
+                    Option.orElse] at h
                   split_ifs at h <;> cases h
                 | serialized enc bs =>
-                  simp only [checkPayload, hp] at h
+                  simp only [checkNative, checkPayload, hp] at h
                   rcases henc : r.encoding with _ | ⟨filt, admitted⟩
                   · simp only [henc] at h; split_ifs at h <;> cases h
                   · simp only [henc] at h
@@ -167,6 +170,13 @@ theorem refusal_inDomain (r : Route) (closed : Bool) (wall : Option Nat) (f : Fr
       subst h
       exact absurd hxp (expiry_ne_encoding f wall k)
   | _ => rfl
+
+/-- Any refusal produced by `routeRefusal` for route `r` lies in `r`'s loss-counter domain. -/
+theorem routeRefusal_inDomain (r : Route) (closed : Bool) (wall : Option Nat) (f : Frame)
+    (why : Cause) (h : routeRefusal r closed wall f = some why) : inDomain r why = true := by
+  unfold routeRefusal at h
+  cases hi : r.ingressNative <;> cases he : r.egressNative <;> simp only [hi, he] at h
+  all_goals exact refusalNative_inDomain r _ _ _ closed wall f why h
 
 /-- Any victim cause produced by `victimCause` lies in every route's loss-counter domain. -/
 theorem victimCause_inDomain (r : Route) (s : State) (x : Nat) (wall : Option Nat) :
@@ -408,10 +418,10 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
         (receiveCore r s (.message f) (absCapacity cap) (wall.map (·.val)) who rev)) ∧
       (deferred L r s cap → res = .Deferred L.route.descriptor.id ∧ L' = L) ∧
       (¬ deferred L r s cap →
-        (∀ why, refusal r s.gate.isSome (wall.map (·.val)) f = some why →
+        (∀ why, routeRefusal r s.gate.isSome (wall.map (·.val)) f = some why →
           ∃ e, res = .Refused L.route.descriptor.id L.next e ∧ absCause e = why ∧
             ∃ b, forwarding.LossCounters.impl.record L.losses e = ok (b, L'.losses)) ∧
-        (refusal r s.gate.isSome (wall.map (·.val)) f = none →
+        (routeRefusal r s.gate.isSome (wall.map (·.val)) f = none →
           ∃ p, PlacementMatches p (transfer r f) ∧
             (cap = .Available → res = .Admitted L.route.descriptor.id L.next p) ∧
             (cap = .Full → hasRoom r s s.next = true →
@@ -467,7 +477,7 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
   have hgate : routing.RouteLane.impl.gate { L with next := n1 } =
       ok (if L.closure.isSome then .Closed else .Open) := lane_gate_eq _
   rcases adm with p | e
-  · rcases hrs : refusal r s.gate.isSome (wall.map (·.val)) f with _ | why
+  · rcases hrs : routeRefusal r s.gate.isSome (wall.map (·.val)) f with _ | why
     swap
     · rw [hrs] at hadmr; exact hadmr.elim
     rw [hrs] at hadmr
@@ -555,12 +565,12 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
             rcases he' with h | h
             · exact Or.inl (List.mem_filter.mp h).1
             · right; subst h; exact ⟨hl.next, rfl, hc⟩
-  · rcases hrs : refusal r s.gate.isSome (wall.map (·.val)) f with _ | why
+  · rcases hrs : routeRefusal r s.gate.isSome (wall.map (·.val)) f with _ | why
     · rw [hrs] at hadmr; exact hadmr.elim
     rw [hrs] at hadmr
     have hadmr : absCause e = why := hadmr
     have hdomE : inDomain r (absCause e) = true := by
-      rw [hadmr]; exact refusal_inDomain r s.gate.isSome (wall.map (·.val)) f why hrs
+      rw [hadmr]; exact routeRefusal_inDomain r s.gate.isSome (wall.map (·.val)) f why hrs
     obtain ⟨L', href, hr, hn, hrec, hm⟩ : ∃ L', routing.RouteLane.impl.refuse { L with next := n1 } L.next e =
         ok (.Refused L.route.descriptor.id L.next e, L') ∧ L'.route = L.route ∧ L'.next = n1 ∧
         (∃ b, forwarding.LossCounters.impl.record L.losses e = ok (b, L'.losses)) ∧

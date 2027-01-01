@@ -16,6 +16,9 @@ theorem CarrierLeg_clone (x : carrier.CarrierLeg) : carrier.CarrierLeg.Insts.Cor
 
 theorem LoanAccess_clone (x : carrier.LoanAccess) : carrier.LoanAccess.Insts.CoreCloneClone.clone x = ok x := rfl
 
+theorem NativeIdentity_clone (x : carrier.NativeIdentity) :
+    carrier.NativeIdentity.Insts.CoreCloneClone.clone x = ok x := rfl
+
 theorem CarrierBody_clone (x : carrier.CarrierBody) : carrier.CarrierBody.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem EnvelopeCheck_clone (x : carrier.EnvelopeCheck) : carrier.EnvelopeCheck.Insts.CoreCloneClone.clone x = ok x := rfl
@@ -182,6 +185,13 @@ theorem CarrierLeg_ne_spec (a b : carrier.CarrierLeg) :
 theorem LoanAccess_ne_spec (a b : carrier.LoanAccess) :
     ∃ v, carrier.LoanAccess.Insts.CoreCmpPartialEqLoanAccess.ne a b = ok v ∧ (v = true ↔ a ≠ b) := by
   obtain ⟨v, hv, hiff⟩ := LoanAccess_eq_spec a b
+  refine ⟨!v, by simp [hv], ?_⟩
+  cases v <;> simp_all
+
+theorem NativeIdentity_ne_spec (a b : carrier.NativeIdentity) :
+    ∃ v, carrier.NativeIdentity.Insts.CoreCmpPartialEqNativeIdentity.ne a b = ok v ∧
+      (v = true ↔ a ≠ b) := by
+  obtain ⟨v, hv, hiff⟩ := NativeIdentity_eq_spec a b
   refine ⟨!v, by simp [hv], ?_⟩
   cases v <;> simp_all
 

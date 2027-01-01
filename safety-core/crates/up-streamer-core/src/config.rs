@@ -5,7 +5,7 @@
 //! Every deployment capacity is a const generic, so nothing here limits how
 //! many monitors a route declares (`M`) or encodings its filter admits (`E`).
 
-use crate::carrier::{CarrierLeg, LoanAccess};
+use crate::carrier::{CarrierLeg, LoanAccess, NativeIdentity};
 use up_core::UCode;
 
 /// Static non-waiting overflow strategy.
@@ -133,6 +133,10 @@ pub struct RoutePath {
     pub ingress: CarrierLeg,
     /// Egress leg.
     pub egress: CarrierLeg,
+    /// Ingress leg's bound native identity, when this route carries a native representation.
+    pub ingress_native: Option<NativeIdentity>,
+    /// Egress leg's bound native identity, when this route carries a native representation.
+    pub egress_native: Option<NativeIdentity>,
     /// Setup-time loan access classification.
     pub loan_access: LoanAccess,
     /// Egress metadata layout.
@@ -143,8 +147,8 @@ pub struct RoutePath {
 #[must_use]
 #[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
 pub struct PayloadPolicy<const E: usize> {
-    /// Declared loan representation, if any.
-    pub representation: Option<u64>,
+    /// Declared full native identity (`name`, `encoding`, `alignment`), if any.
+    pub declared_native: Option<NativeIdentity>,
     /// Encoding filter for serialized carriers, if any.
     pub encoding_filter: Option<EncodingFilter<E>>,
 }

@@ -19,6 +19,7 @@
     "UpStreamerContract.failure_disposition_refines",
     "UpStreamerContract.victim_cause_refines",
     "UpStreamerContract.forward_attempt_plan_refines",
+    "UpStreamerContract.forward_report_failure_status_refines",
     "UpStreamerContract.loss_counters_covers_refines",
     "UpStreamerContract.loss_counters_record_refines",
     "UpStreamerContract.forward_queue_new_refines",
