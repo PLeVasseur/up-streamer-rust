@@ -27,8 +27,12 @@ frames without wire payload or metadata decoding.
   `AttributesCarrierInput` and `StreamerEngine::forward_with_attributes` drive the same
   `UStreamerKernel` admission and settlement lifecycle from real `up_core::UAttributes` headers
   (real UUIDv7 timestamps checked against caller `now_ms`, real `ttl`, `encoding`, `token`
-  length, and fail-closed `validate()` -> `EnvelopeCheck`), invoking a caller-supplied egress
-  sink closure with unchanged opaque metadata and payload bytes.
+  length, explicit `Option<&[u8]>` payload presence distinguishing absent `None` from present
+  empty `Some(&[])`, and fail-closed `validate(payload_bytes.is_some())` -> `EnvelopeCheck`),
+  invoking a caller-supplied egress sink closure `(&[u8], Option<&[u8]>) -> Result<(), E>` with
+  unchanged opaque metadata and optional payload bytes. `AttributesCarrierInput` redacts raw
+  metadata and payload slices in `Debug` output to byte lengths and rejects serialized body
+  overrides that disagree with `payload_bytes` or the header's declared encoding.
 - **Local socket semantics:** `write_frame` performs `write_all` + `flush` before settling
   `UStreamerKernel::forwarded`. On a local `UnixStream`, `flush` is a no-op, so `frames_forwarded`
   means only that the local OS kernel accepted the frame into the socket send buffer — not remote

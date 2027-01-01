@@ -24,10 +24,11 @@
 //!   [`UStreamerKernel`] admission and custody lifecycle from real
 //!   [`up_core::UAttributes`] / [`up_core::UAttributesRef`] headers (real UUIDv7
 //!   creation timestamps evaluated against caller-supplied `now_ms`, real `ttl`,
-//!   `encoding`, `token` length, and fail-closed `validate()` -> [`EnvelopeCheck`])
-//!   and invokes a caller-supplied egress sink closure with unchanged opaque
-//!   `metadata_bytes` and `payload_bytes` without linking any transport or wire
-//!   codec crate.
+//!   `encoding`, `token` length, explicit `Option<&[u8]>` payload presence, and
+//!   fail-closed `validate(payload_bytes.is_some())` -> [`EnvelopeCheck`]) and
+//!   invokes a caller-supplied egress sink closure with unchanged opaque
+//!   `metadata_bytes` (`&[u8]`) and `payload_bytes` (`Option<&[u8]>`) without
+//!   linking any transport or wire codec crate.
 //! - On kernel admission, egress transmission runs before calling
 //!   [`UStreamerKernel::forwarded`]. On a local `UnixStream`, `UnixStream::flush`
 //!   is a no-op, so `forwarded` records only that the local OS kernel accepted
@@ -150,14 +151,26 @@ pub enum FrameOutcome {
 }
 
 /// Transport-agnostic ingress carrier input paired with opaque metadata and
-/// payload byte slices for [`StreamerEngine::forward_with_attributes`].
+/// optional payload byte slices for [`StreamerEngine::forward_with_attributes`].
 ///
 /// Unlike [`wire_frame::IpcFrame`], this input carries a real message [`UUID`],
 /// a checked-use [`EnvelopeCheck`], credential token length, an explicit
 /// [`CarrierBody`] (`Absent`, `Serialized`, or `Loaned`), and the caller's
 /// wall-clock sample (`now_ms`) rather than synthetic timestamps or hard-coded
 /// envelope validity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Payload presence is preserved independently of byte length via
+/// `payload_bytes: Option<&[u8]>`: `None` represents an absent payload
+/// (`CarrierBody::Absent`), whereas `Some(&[])` represents a present empty
+/// payload (`CarrierBody::Serialized { encoding, length: 0 }`).
+///
+/// The calling binding is responsible for mapping the complete ingress source
+/// URI to the exact reserved `source_key` and supplying opaque `metadata_bytes`
+/// that both ingress and egress legs decode identically (the adapter assumes
+/// metadata reuse with no protection claim). [`fmt::Debug`] redacts raw
+/// `metadata_bytes` and `payload_bytes` contents to byte lengths so credential
+/// tokens and opaque payloads are not printed.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AttributesCarrierInput<'a> {
     /// Exact reserved-address key of the ingress source.
     pub source_key: u64,
@@ -177,14 +190,36 @@ pub struct AttributesCarrierInput<'a> {
     pub now_ms: Option<u64>,
     /// Opaque ingress metadata bytes forwarded unchanged on admission.
     pub metadata_bytes: &'a [u8],
-    /// Opaque ingress payload bytes forwarded unchanged on admission.
-    pub payload_bytes: &'a [u8],
+    /// Optional opaque ingress payload bytes forwarded unchanged on admission
+    /// (`None` = absent payload, `Some(&[])` = present empty payload).
+    pub payload_bytes: Option<&'a [u8]>,
+    /// Encoding declared by the source `UAttributes` header (retained privately
+    /// so `forward_with_attributes` rejects mismatched serialized body overrides).
+    attribute_encoding: Option<u16>,
+}
+
+impl fmt::Debug for AttributesCarrierInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttributesCarrierInput")
+            .field("source_key", &self.source_key)
+            .field("id", &self.id)
+            .field("ttl_ms", &self.ttl_ms)
+            .field("envelope", &self.envelope)
+            .field("fields", &self.fields)
+            .field("token_length", &self.token_length)
+            .field("body", &self.body)
+            .field("now_ms", &self.now_ms)
+            .field("metadata_bytes_len", &self.metadata_bytes.len())
+            .field("payload_bytes_len", &self.payload_bytes.map(<[u8]>::len))
+            .finish()
+    }
 }
 
 impl<'a> AttributesCarrierInput<'a> {
     /// Build an [`AttributesCarrierInput`] directly from owned
     /// [`up_core::UAttributes`], validating the header via
-    /// [`UAttributes::validate`] rather than assuming [`EnvelopeCheck::Valid`].
+    /// [`UAttributes::validate`] using `payload_bytes.is_some()` rather than
+    /// assuming [`EnvelopeCheck::Valid`].
     ///
     /// Extracts real `id`, `ttl`, `encoding`, `token` length, and header field
     /// count from `attributes`. Absent or non-UUIDv7 message identifiers are
@@ -196,7 +231,7 @@ impl<'a> AttributesCarrierInput<'a> {
         attributes: &UAttributes<TOKEN_CAP, TRACE_CAP>,
         now_ms: u64,
         metadata_bytes: &'a [u8],
-        payload_bytes: &'a [u8],
+        payload_bytes: Option<&'a [u8]>,
     ) -> Self {
         Self::from_attributes_ref(
             source_key,
@@ -212,17 +247,26 @@ impl<'a> AttributesCarrierInput<'a> {
     /// indicates an unreadable clock).
     ///
     /// Validates `attributes` with [`UAttributesRef::validate`] using
-    /// `has_payload = !payload_bytes.is_empty()` and maps any validation error
-    /// to [`EnvelopeCheck::Invalid`].
+    /// `has_payload = payload_bytes.is_some()` (keeping `None` absent payloads
+    /// distinct from `Some(&[])` present empty payloads) and maps any
+    /// validation error to [`EnvelopeCheck::Invalid`].
+    ///
+    /// Derives [`CarrierBody`] from `(payload_bytes, attributes.encoding)`:
+    /// - `(None, None)` -> [`CarrierBody::Absent`] (valid if `validate(false)` passes).
+    /// - `(Some(bytes), Some(enc))` -> [`CarrierBody::Serialized`] with `encoding: enc.0`
+    ///   and `length: bytes.len()` (including `Some(&[])` -> `length: 0`).
+    /// - `(None, Some(_))` -> [`CarrierBody::Absent`] with [`EnvelopeCheck::Invalid`].
+    /// - `(Some(bytes), None)` -> [`CarrierBody::Serialized`] (`encoding: 0`,
+    ///   `length: bytes.len()`) with [`EnvelopeCheck::Invalid`].
     #[must_use]
     pub fn from_attributes_ref(
         source_key: u64,
         attributes: &UAttributesRef<'_>,
         now_ms: Option<u64>,
         metadata_bytes: &'a [u8],
-        payload_bytes: &'a [u8],
+        payload_bytes: Option<&'a [u8]>,
     ) -> Self {
-        let has_payload = !payload_bytes.is_empty();
+        let has_payload = payload_bytes.is_some();
         let (token_length, token_len_fits) = match attributes.expose_token() {
             Some(token) => match u32::try_from(token.len()) {
                 Ok(len) => (len, true),
@@ -235,20 +279,15 @@ impl<'a> AttributesCarrierInput<'a> {
         } else {
             EnvelopeCheck::Invalid
         };
-        let payload_len = u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX);
-        let body = match (has_payload, attributes.encoding) {
-            (false, None) => CarrierBody::Absent,
-            (true, Some(encoding)) => CarrierBody::Serialized {
+        let body = match (payload_bytes, attributes.encoding) {
+            (None, None | Some(_)) => CarrierBody::Absent,
+            (Some(bytes), Some(encoding)) => CarrierBody::Serialized {
                 encoding: encoding.0,
-                length: payload_len,
+                length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             },
-            (true, None) => CarrierBody::Serialized {
+            (Some(bytes), None) => CarrierBody::Serialized {
                 encoding: 0,
-                length: payload_len,
-            },
-            (false, Some(encoding)) => CarrierBody::Serialized {
-                encoding: encoding.0,
-                length: 0,
+                length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             },
         };
 
@@ -263,6 +302,7 @@ impl<'a> AttributesCarrierInput<'a> {
             now_ms,
             metadata_bytes,
             payload_bytes,
+            attribute_encoding: attributes.encoding.map(|encoding| encoding.0),
         }
     }
 
@@ -275,6 +315,10 @@ impl<'a> AttributesCarrierInput<'a> {
 
     /// Override the opaque [`CarrierBody`] descriptor (for example, to submit a
     /// [`CarrierBody::Loaned`] payload description against a serialized route).
+    ///
+    /// [`StreamerEngine::forward_with_attributes`] rejects overrides that
+    /// contradict `payload_bytes` presence/length or substitute a serialized
+    /// encoding different from the source attributes' declared encoding.
     #[must_use]
     pub const fn with_body(mut self, body: CarrierBody) -> Self {
         self.body = body;
@@ -804,8 +848,8 @@ impl StreamerEngine {
 
     /// Admit, forward, and settle one transport-agnostic carrier described by
     /// real [`up_core::UAttributes`] facts, invoking `send_egress` with the
-    /// unchanged opaque `metadata_bytes` and `payload_bytes` only on kernel
-    /// admission.
+    /// unchanged opaque `metadata_bytes` (`&[u8]`) and optional `payload_bytes`
+    /// (`Option<&[u8]>`) only on kernel admission.
     ///
     /// Uses the real UUIDv7 creation timestamp carried by `input.id` evaluated
     /// against `input.now_ms` without TTL restart, and enforces the caller's
@@ -823,24 +867,32 @@ impl StreamerEngine {
     ///
     /// Returns [`ForwardSinkError::Streamer`] if the egress stream was already
     /// retired, the carrier description is malformed or inconsistent with
-    /// `payload_bytes`, or a kernel transition fails; returns
-    /// [`ForwardSinkError::Egress`] if `send_egress` returns `Err`.
+    /// `payload_bytes` or the source attributes' declared encoding, or a kernel
+    /// transition fails; returns [`ForwardSinkError::Egress`] if `send_egress`
+    /// returns `Err`.
     pub fn forward_with_attributes<F, E>(
         &mut self,
         input: &AttributesCarrierInput<'_>,
         send_egress: F,
     ) -> Result<FrameOutcome, ForwardSinkError<E>>
     where
-        F: FnOnce(&[u8], &[u8]) -> Result<(), E>,
+        F: FnOnce(&[u8], Option<&[u8]>) -> Result<(), E>,
     {
         if self.egress_retired {
             return Err(ForwardSinkError::Streamer(StreamerError::EgressRetired));
         }
 
         let body_matches_payload = match input.body {
-            CarrierBody::Absent => input.payload_bytes.is_empty(),
-            CarrierBody::Serialized { length, .. } => {
-                u64::try_from(input.payload_bytes.len()).ok() == Some(length)
+            CarrierBody::Absent => input.payload_bytes.is_none(),
+            CarrierBody::Serialized { encoding, length } => {
+                let length_matches = input
+                    .payload_bytes
+                    .is_some_and(|bytes| u64::try_from(bytes.len()).ok() == Some(length));
+                let encoding_matches = match input.attribute_encoding {
+                    Some(declared) => encoding == declared,
+                    None => encoding == 0,
+                };
+                length_matches && encoding_matches
             }
             CarrierBody::Loaned { .. } => true,
         };
@@ -874,9 +926,10 @@ impl StreamerEngine {
 
         let metadata_bytes = input.metadata_bytes;
         let payload_bytes = input.payload_bytes;
+        let payload_len = payload_bytes.map_or(0, <[u8]>::len);
         self.execute_carrier(&carrier, input.now_ms, || {
             send_egress(metadata_bytes, payload_bytes)
-                .map(|()| metadata_bytes.len().saturating_add(payload_bytes.len()))
+                .map(|()| metadata_bytes.len().saturating_add(payload_len))
         })
     }
 
@@ -1526,7 +1579,7 @@ mod tests {
             &attrs,
             created_ms.saturating_add(100),
             &metadata_bytes,
-            &payload_bytes,
+            Some(&payload_bytes),
         );
         assert_eq!(input.envelope, EnvelopeCheck::Valid);
         assert_eq!(input.id.timestamp_ms(), created_ms);
@@ -1534,12 +1587,12 @@ mod tests {
 
         let mut egress_calls: usize = 0;
         let mut captured_meta = Vec::new();
-        let mut captured_payload = Vec::new();
+        let mut captured_payload: Option<Vec<u8>> = None;
         let outcome = engine
             .forward_with_attributes(&input, |meta, payload| -> Result<(), &'static str> {
                 egress_calls = egress_calls.saturating_add(1);
                 captured_meta.extend_from_slice(meta);
-                captured_payload.extend_from_slice(payload);
+                captured_payload = payload.map(<[u8]>::to_vec);
                 Ok(())
             })
             .expect("valid attributes must forward");
@@ -1556,7 +1609,7 @@ mod tests {
         ));
         assert_eq!(egress_calls, 1);
         assert_eq!(captured_meta, metadata_bytes);
-        assert_eq!(captured_payload, payload_bytes);
+        assert_eq!(captured_payload, Some(payload_bytes.clone()));
         assert_eq!(engine.stats().frames_forwarded, 1);
         assert_eq!(engine.stats().frames_refused_kernel, 0);
         assert_eq!(
@@ -1572,13 +1625,14 @@ mod tests {
             &attrs,
             created_ms.saturating_add(5_000),
             &metadata_bytes,
-            &payload_bytes,
+            Some(&payload_bytes),
         );
         let mut deadline_calls: usize = 0;
         assert!(matches!(
             engine
-                .forward_with_attributes(&at_deadline, |_, _| -> Result<(), ()> {
+                .forward_with_attributes(&at_deadline, |_, payload| -> Result<(), ()> {
                     deadline_calls = deadline_calls.saturating_add(1);
+                    assert_eq!(payload, Some(payload_bytes.as_slice()));
                     Ok(())
                 })
                 .expect("inclusive deadline forwards"),
@@ -1586,14 +1640,14 @@ mod tests {
         ));
         assert_eq!(deadline_calls, 1);
 
-        // Absent payload with no encoding forwards cleanly with empty payload slice.
+        // Absent payload with no encoding forwards cleanly with None payload.
         let no_payload_attrs = sample_publish_attributes(created_ms, 0, None);
         let no_payload_input = AttributesCarrierInput::from_attributes(
             0x10ab,
             &no_payload_attrs,
             created_ms.saturating_add(999_999),
             &metadata_bytes,
-            &[],
+            None,
         );
         assert_eq!(no_payload_input.body, CarrierBody::Absent);
         assert_eq!(no_payload_input.envelope, EnvelopeCheck::Valid);
@@ -1603,15 +1657,239 @@ mod tests {
                 .forward_with_attributes(&no_payload_input, |meta, payload| -> Result<(), ()> {
                     empty_calls = empty_calls.saturating_add(1);
                     assert_eq!(meta, metadata_bytes.as_slice());
-                    assert!(payload.is_empty());
+                    assert_eq!(payload, None);
                     Ok(())
                 })
                 .expect("absent payload forwards"),
-            FrameOutcome::Forwarded { ordinal: 2, .. }
+            FrameOutcome::Forwarded {
+                ordinal: 2,
+                bytes_written,
+                ..
+            } if bytes_written == metadata_bytes.len()
         ));
         assert_eq!(empty_calls, 1);
         assert_eq!(engine.stats().frames_forwarded, 3);
         assert_eq!(engine.kernel().occupied(ROUTE_ID), Ok(0));
+    }
+
+    #[test]
+    fn attributes_payload_presence_matrix_distinguishes_absent_from_empty() {
+        let created_ms: u64 = 1_700_000_000_000;
+        let now_ms = created_ms.saturating_add(50);
+        let metadata = b"opaque-meta";
+        let empty_slice: &[u8] = &[];
+
+        let attrs_no_enc = sample_publish_attributes(created_ms, 5_000, None);
+        let attrs_enc_1 =
+            sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(1)));
+        let ref_no_enc = attrs_no_enc.as_attributes_ref();
+        let ref_enc_1 = attrs_enc_1.as_attributes_ref();
+
+        let owned_cases = [
+            AttributesCarrierInput::from_attributes(0x10ab, &attrs_no_enc, now_ms, metadata, None),
+            AttributesCarrierInput::from_attributes(
+                0x10ab,
+                &attrs_enc_1,
+                now_ms,
+                metadata,
+                Some(empty_slice),
+            ),
+            AttributesCarrierInput::from_attributes(0x10ab, &attrs_enc_1, now_ms, metadata, None),
+            AttributesCarrierInput::from_attributes(
+                0x10ab,
+                &attrs_no_enc,
+                now_ms,
+                metadata,
+                Some(empty_slice),
+            ),
+        ];
+        let borrowed_cases = [
+            AttributesCarrierInput::from_attributes_ref(
+                0x10ab,
+                &ref_no_enc,
+                Some(now_ms),
+                metadata,
+                None,
+            ),
+            AttributesCarrierInput::from_attributes_ref(
+                0x10ab,
+                &ref_enc_1,
+                Some(now_ms),
+                metadata,
+                Some(empty_slice),
+            ),
+            AttributesCarrierInput::from_attributes_ref(
+                0x10ab,
+                &ref_enc_1,
+                Some(now_ms),
+                metadata,
+                None,
+            ),
+            AttributesCarrierInput::from_attributes_ref(
+                0x10ab,
+                &ref_no_enc,
+                Some(now_ms),
+                metadata,
+                Some(empty_slice),
+            ),
+        ];
+
+        for [absent_no_enc, empty_with_enc, absent_with_enc, empty_no_enc] in
+            [owned_cases, borrowed_cases]
+        {
+            let mut engine = StreamerEngine::new(StreamerConfig {
+                source_key: 0x10ab,
+                allowed_encoding: 1,
+                max_payload: 64,
+            })
+            .expect("valid config");
+
+            // Row 1: payload = None, encoding = None -> forwarded once (CarrierBody::Absent), sink receives None.
+            assert_eq!(absent_no_enc.envelope, EnvelopeCheck::Valid);
+            assert_eq!(absent_no_enc.body, CarrierBody::Absent);
+            assert_eq!(absent_no_enc.payload_bytes, None);
+            let mut row1_calls: usize = 0;
+            let mut row1_seen: Option<Option<Vec<u8>>> = None;
+            assert!(matches!(
+                engine
+                    .forward_with_attributes(&absent_no_enc, |meta, payload| -> Result<(), ()> {
+                        row1_calls = row1_calls.saturating_add(1);
+                        assert_eq!(meta, metadata);
+                        row1_seen = Some(payload.map(<[u8]>::to_vec));
+                        Ok(())
+                    })
+                    .expect("absent payload without encoding must forward"),
+                FrameOutcome::Forwarded {
+                    route: ROUTE_ID,
+                    ordinal: 0,
+                    bytes_written,
+                    ..
+                } if bytes_written == metadata.len()
+            ));
+            assert_eq!(row1_calls, 1);
+            assert_eq!(row1_seen, Some(None));
+
+            // Row 2: payload = Some(&[]), encoding = Some(1) -> forwarded once (Serialized { encoding: 1, length: 0 }), sink receives Some(&[]).
+            assert_eq!(empty_with_enc.envelope, EnvelopeCheck::Valid);
+            assert_eq!(
+                empty_with_enc.body,
+                CarrierBody::Serialized {
+                    encoding: 1,
+                    length: 0,
+                }
+            );
+            assert_eq!(empty_with_enc.payload_bytes, Some(empty_slice));
+            let mut row2_calls: usize = 0;
+            let mut row2_seen: Option<Option<Vec<u8>>> = None;
+            assert!(matches!(
+                engine
+                    .forward_with_attributes(&empty_with_enc, |meta, payload| -> Result<(), ()> {
+                        row2_calls = row2_calls.saturating_add(1);
+                        assert_eq!(meta, metadata);
+                        row2_seen = Some(payload.map(<[u8]>::to_vec));
+                        Ok(())
+                    })
+                    .expect("present empty payload with encoding 1 must forward"),
+                FrameOutcome::Forwarded {
+                    route: ROUTE_ID,
+                    ordinal: 1,
+                    bytes_written,
+                    ..
+                } if bytes_written == metadata.len()
+            ));
+            assert_eq!(row2_calls, 1);
+            assert_eq!(row2_seen, Some(Some(Vec::new())));
+
+            // Row 3: payload = None, encoding = Some(1) -> refused fail-closed, 0 sink calls.
+            assert_eq!(absent_with_enc.envelope, EnvelopeCheck::Invalid);
+            assert_eq!(absent_with_enc.body, CarrierBody::Absent);
+            assert_eq!(absent_with_enc.payload_bytes, None);
+            let mut refused_calls: usize = 0;
+            assert!(matches!(
+                engine
+                    .forward_with_attributes(&absent_with_enc, |_, _| -> Result<(), ()> {
+                        refused_calls = refused_calls.saturating_add(1);
+                        Ok(())
+                    })
+                    .expect("handled"),
+                FrameOutcome::Refused {
+                    route: ROUTE_ID,
+                    cause: ForwardError::EnvelopeUnrepresentable,
+                    ..
+                }
+            ));
+
+            // Row 4: payload = Some(&[]), encoding = None -> refused fail-closed, 0 sink calls.
+            assert_eq!(empty_no_enc.envelope, EnvelopeCheck::Invalid);
+            assert_eq!(
+                empty_no_enc.body,
+                CarrierBody::Serialized {
+                    encoding: 0,
+                    length: 0,
+                }
+            );
+            assert_eq!(empty_no_enc.payload_bytes, Some(empty_slice));
+            assert!(matches!(
+                engine
+                    .forward_with_attributes(&empty_no_enc, |_, _| -> Result<(), ()> {
+                        refused_calls = refused_calls.saturating_add(1);
+                        Ok(())
+                    })
+                    .expect("handled"),
+                FrameOutcome::Refused {
+                    route: ROUTE_ID,
+                    cause: ForwardError::EnvelopeUnrepresentable,
+                    ..
+                }
+            ));
+
+            assert_eq!(refused_calls, 0);
+            assert!(!engine.is_egress_retired());
+            assert_eq!(engine.stats().frames_read, 4);
+            assert_eq!(engine.stats().frames_forwarded, 2);
+            assert_eq!(engine.stats().frames_refused_kernel, 2);
+            assert_eq!(engine.kernel().occupied(ROUTE_ID), Ok(0));
+            assert_eq!(engine.kernel().awaiting_release(ROUTE_ID), Ok(0));
+            let losses = engine.kernel().losses(ROUTE_ID).expect("route exists");
+            assert_eq!(losses.count(ForwardError::EnvelopeUnrepresentable), 2);
+        }
+    }
+
+    #[test]
+    fn attributes_debug_redacts_raw_metadata_and_payload_bytes() {
+        let created_ms: u64 = 1_700_000_000_000;
+        let now_ms = created_ms.saturating_add(50);
+        let attrs = sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(1)));
+        let secret_meta = b"bearer-secret-meta-token";
+        let secret_payload = b"opaque-secret-payload";
+
+        let with_payload = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &attrs,
+            now_ms,
+            secret_meta,
+            Some(secret_payload),
+        );
+        let with_payload_dbg = format!("{with_payload:?}");
+        assert!(with_payload_dbg.contains("metadata_bytes_len: 24"));
+        assert!(with_payload_dbg.contains("payload_bytes_len: Some(21)"));
+        assert!(!with_payload_dbg.contains("bearer-secret"));
+        assert!(!with_payload_dbg.contains("opaque-secret"));
+        // ASCII 'b', 'e', 'a' = [98, 101, 97] must not appear as raw byte arrays.
+        assert!(!with_payload_dbg.contains("98, 101, 97"));
+        assert!(!with_payload_dbg.contains("111, 112, 97"));
+
+        let empty_payload =
+            AttributesCarrierInput::from_attributes(0x10ab, &attrs, now_ms, secret_meta, Some(&[]));
+        let empty_dbg = format!("{empty_payload:?}");
+        assert!(empty_dbg.contains("metadata_bytes_len: 24"));
+        assert!(empty_dbg.contains("payload_bytes_len: Some(0)"));
+
+        let no_payload =
+            AttributesCarrierInput::from_attributes(0x10ab, &attrs, now_ms, secret_meta, None);
+        let no_payload_dbg = format!("{no_payload:?}");
+        assert!(no_payload_dbg.contains("metadata_bytes_len: 24"));
+        assert!(no_payload_dbg.contains("payload_bytes_len: None"));
     }
 
     #[test]
@@ -1638,7 +1916,7 @@ mod tests {
                 .saturating_add(u64::from(ttl_ms))
                 .saturating_add(1),
             metadata,
-            payload,
+            Some(payload),
         );
         let outcome = engine
             .forward_with_attributes(&just_expired, |_, _| -> Result<(), ()> {
@@ -1699,8 +1977,13 @@ mod tests {
         // Disallowed encoding (2 != allowed 1).
         let bad_enc_attrs =
             sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(2)));
-        let bad_enc_input =
-            AttributesCarrierInput::from_attributes(0x10ab, &bad_enc_attrs, now_ms, b"meta", b"ok");
+        let bad_enc_input = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &bad_enc_attrs,
+            now_ms,
+            b"meta",
+            Some(b"ok"),
+        );
         assert!(matches!(
             engine
                 .forward_with_attributes(&bad_enc_input, |_, _| -> Result<(), ()> {
@@ -1720,13 +2003,18 @@ mod tests {
         // Native / loaned payload on a serialized Bytes -> Bytes leg must be refused.
         let valid_attrs =
             sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(1)));
-        let loaned_input =
-            AttributesCarrierInput::from_attributes(0x10ab, &valid_attrs, now_ms, b"meta", b"ok")
-                .with_body(CarrierBody::Loaned {
-                    representation: 1,
-                    extent: 4,
-                    initialized: 4,
-                });
+        let loaned_input = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &valid_attrs,
+            now_ms,
+            b"meta",
+            Some(b"ok"),
+        )
+        .with_body(CarrierBody::Loaned {
+            representation: 1,
+            extent: 4,
+            initialized: 4,
+        });
         assert!(matches!(
             engine
                 .forward_with_attributes(&loaned_input, |_, _| -> Result<(), ()> {
@@ -1748,7 +2036,7 @@ mod tests {
             &valid_attrs,
             now_ms,
             b"meta",
-            &huge_payload,
+            Some(&huge_payload),
         );
         assert!(matches!(
             engine
@@ -1765,8 +2053,13 @@ mod tests {
         ));
 
         // Unreserved source key.
-        let unreserved_input =
-            AttributesCarrierInput::from_attributes(0x9999, &valid_attrs, now_ms, b"meta", b"ok");
+        let unreserved_input = AttributesCarrierInput::from_attributes(
+            0x9999,
+            &valid_attrs,
+            now_ms,
+            b"meta",
+            Some(b"ok"),
+        );
         assert_eq!(
             engine
                 .forward_with_attributes(&unreserved_input, |_, _| -> Result<(), ()> {
@@ -1794,8 +2087,13 @@ mod tests {
         assert_eq!(losses.count(ForwardError::PayloadTooLarge), 1);
 
         // Subsequent valid message still fits the single slot with zero slot debt.
-        let valid_input =
-            AttributesCarrierInput::from_attributes(0x10ab, &valid_attrs, now_ms, b"meta", b"pass");
+        let valid_input = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &valid_attrs,
+            now_ms,
+            b"meta",
+            Some(b"pass"),
+        );
         assert!(matches!(
             engine
                 .forward_with_attributes(&valid_input, |_, _| -> Result<(), ()> {
@@ -1840,7 +2138,7 @@ mod tests {
             &missing_sink,
             now_ms,
             b"meta",
-            b"payload",
+            Some(b"payload"),
         );
         assert_eq!(missing_sink_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
@@ -1859,8 +2157,13 @@ mod tests {
 
         // 2. Valid UUIDv7 Publish carrying payload bytes with missing encoding.
         let no_enc = sample_publish_attributes(created_ms, 5_000, None);
-        let missing_enc_input =
-            AttributesCarrierInput::from_attributes(0x10ab, &no_enc, now_ms, b"meta", b"payload");
+        let missing_enc_input = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &no_enc,
+            now_ms,
+            b"meta",
+            Some(b"payload"),
+        );
         assert_eq!(missing_enc_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
             engine
@@ -1876,10 +2179,10 @@ mod tests {
             }
         ));
 
-        // 3. Valid UUIDv7 Publish declaring encoding with empty payload slice.
+        // 3. Valid UUIDv7 Publish declaring encoding with absent payload (None).
         let with_enc = sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(1)));
         let unexpected_enc_input =
-            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", &[]);
+            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", None);
         assert_eq!(unexpected_enc_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
             engine
@@ -1909,7 +2212,7 @@ mod tests {
             &bad_priority_ref,
             Some(now_ms),
             b"meta",
-            b"payload",
+            Some(b"payload"),
         );
         assert_eq!(bad_priority_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
@@ -1936,7 +2239,11 @@ mod tests {
         };
         let bad_trace = UAttributes::<0, 64>::from_ref(&bad_trace_ref).expect("fits trace profile");
         let bad_trace_input = AttributesCarrierInput::from_attributes(
-            0x10ab, &bad_trace, now_ms, b"meta", b"payload",
+            0x10ab,
+            &bad_trace,
+            now_ms,
+            b"meta",
+            Some(b"payload"),
         );
         assert_eq!(bad_trace_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
@@ -1960,7 +2267,7 @@ mod tests {
             &empty_attrs,
             now_ms,
             b"meta",
-            b"payload",
+            Some(b"payload"),
         );
         assert_eq!(empty_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
@@ -1987,7 +2294,7 @@ mod tests {
             &bad_id_ref,
             Some(now_ms),
             b"meta",
-            b"payload",
+            Some(b"payload"),
         );
         assert_eq!(bad_id_input.envelope, EnvelopeCheck::Invalid);
         assert!(matches!(
@@ -2000,15 +2307,20 @@ mod tests {
             )))
         ));
 
-        // 7. Manual CarrierBody mismatches against payload_bytes fail closed.
-        let mismatched_serialized =
-            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", b"payload")
-                .with_body(CarrierBody::Serialized {
-                    encoding: 1,
-                    length: 1,
-                });
+        // 7. Manual CarrierBody mismatches against payload_bytes or attribute encoding fail closed.
+        let mismatched_serialized_len = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &with_enc,
+            now_ms,
+            b"meta",
+            Some(b"payload"),
+        )
+        .with_body(CarrierBody::Serialized {
+            encoding: 1,
+            length: 1,
+        });
         assert!(matches!(
-            engine.forward_with_attributes(&mismatched_serialized, |_, _| -> Result<(), ()> {
+            engine.forward_with_attributes(&mismatched_serialized_len, |_, _| -> Result<(), ()> {
                 egress_calls = egress_calls.saturating_add(1);
                 Ok(())
             }),
@@ -2017,14 +2329,92 @@ mod tests {
             )))
         ));
 
-        let mismatched_absent =
-            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", b"payload")
+        let with_enc_2 = sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(2)));
+        let mismatched_serialized_enc = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &with_enc_2,
+            now_ms,
+            b"meta",
+            Some(b"ok"),
+        )
+        .with_body(CarrierBody::Serialized {
+            encoding: 1,
+            length: 2,
+        });
+        assert!(matches!(
+            engine.forward_with_attributes(&mismatched_serialized_enc, |_, _| -> Result<(), ()> {
+                egress_calls = egress_calls.saturating_add(1);
+                Ok(())
+            }),
+            Err(ForwardSinkError::Streamer(StreamerError::MalformedCarrier(
+                ForwardError::Malformed
+            )))
+        ));
+
+        let serialized_for_none_payload =
+            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", None)
+                .with_body(CarrierBody::Serialized {
+                    encoding: 1,
+                    length: 0,
+                });
+        assert!(matches!(
+            engine.forward_with_attributes(
+                &serialized_for_none_payload,
+                |_, _| -> Result<(), ()> {
+                    egress_calls = egress_calls.saturating_add(1);
+                    Ok(())
+                }
+            ),
+            Err(ForwardSinkError::Streamer(StreamerError::MalformedCarrier(
+                ForwardError::Malformed
+            )))
+        ));
+
+        let mismatched_absent_empty =
+            AttributesCarrierInput::from_attributes(0x10ab, &with_enc, now_ms, b"meta", Some(&[]))
                 .with_body(CarrierBody::Absent);
+        assert!(matches!(
+            engine.forward_with_attributes(&mismatched_absent_empty, |_, _| -> Result<(), ()> {
+                egress_calls = egress_calls.saturating_add(1);
+                Ok(())
+            }),
+            Err(ForwardSinkError::Streamer(StreamerError::MalformedCarrier(
+                ForwardError::Malformed
+            )))
+        ));
+
+        let mismatched_absent = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &with_enc,
+            now_ms,
+            b"meta",
+            Some(b"payload"),
+        )
+        .with_body(CarrierBody::Absent);
         assert!(matches!(
             engine.forward_with_attributes(&mismatched_absent, |_, _| -> Result<(), ()> {
                 egress_calls = egress_calls.saturating_add(1);
                 Ok(())
             }),
+            Err(ForwardSinkError::Streamer(StreamerError::MalformedCarrier(
+                ForwardError::Malformed
+            )))
+        ));
+
+        let spoofed_enc_for_missing_attr_enc =
+            AttributesCarrierInput::from_attributes(0x10ab, &no_enc, now_ms, b"meta", Some(b"ok"))
+                .with_body(CarrierBody::Serialized {
+                    encoding: 1,
+                    length: 2,
+                });
+        assert!(matches!(
+            engine.forward_with_attributes(
+                &spoofed_enc_for_missing_attr_enc,
+                |_, _| -> Result<(), ()> {
+                    egress_calls = egress_calls.saturating_add(1);
+                    Ok(())
+                }
+            ),
             Err(ForwardSinkError::Streamer(StreamerError::MalformedCarrier(
                 ForwardError::Malformed
             )))
@@ -2062,7 +2452,7 @@ mod tests {
             &req_attrs,
             now_ms,
             b"req-meta",
-            b"req-body",
+            Some(b"req-body"),
         );
         assert_eq!(input.envelope, EnvelopeCheck::Valid);
         assert_eq!(input.token_length, 16);
@@ -2106,7 +2496,7 @@ mod tests {
                 .forward_with_attributes(&input, |meta, payload| -> Result<(), ()> {
                     token_calls = token_calls.saturating_add(1);
                     assert_eq!(meta, b"req-meta");
-                    assert_eq!(payload, b"req-body");
+                    assert_eq!(payload, Some(b"req-body".as_slice()));
                     Ok(())
                 })
                 .expect("admitted within token budget"),
@@ -2131,15 +2521,20 @@ mod tests {
         .expect("valid config");
 
         let attrs = sample_publish_attributes(created_ms, 5_000, Some(up_core::EncodingId(1)));
-        let input =
-            AttributesCarrierInput::from_attributes(0x10ab, &attrs, now_ms, b"meta", b"payload");
+        let input = AttributesCarrierInput::from_attributes(
+            0x10ab,
+            &attrs,
+            now_ms,
+            b"meta",
+            Some(b"payload"),
+        );
 
         let mut egress_calls: usize = 0;
         let err = engine
             .forward_with_attributes(&input, |meta, payload| {
                 egress_calls = egress_calls.saturating_add(1);
                 assert_eq!(meta, b"meta");
-                assert_eq!(payload, b"payload");
+                assert_eq!(payload, Some(b"payload".as_slice()));
                 Err("simulated egress sink failure")
             })
             .expect_err("egress failure must surface");
