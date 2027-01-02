@@ -454,6 +454,18 @@ fn errors_display_distinct_text() {
     assert_text(&[
         StepFault::IngressPoll(UStatusCode::UNAVAILABLE),
         StepFault::IngressInspect(UStatusCode::FAILED_PRECONDITION),
+        StepFault::IngressInspectAfterAdmission {
+            route: 1,
+            ordinal: 0,
+            attempts: 1,
+            status: UStatusCode::FAILED_PRECONDITION,
+        },
+        StepFault::IngressRead {
+            route: 1,
+            ordinal: 0,
+            attempts: 1,
+            status: UStatusCode::UNAVAILABLE,
+        },
         StepFault::Kernel(RouteError::UnknownRoute),
         StepFault::RouteMismatch {
             expected: 1,

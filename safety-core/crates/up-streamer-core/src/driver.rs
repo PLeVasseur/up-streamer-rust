@@ -29,7 +29,9 @@
 //! inspects the returned token, cleans up kernel slot state without issuing
 //! another `reserve`, and stops the drain with a foreign-token fault.
 
-use crate::carrier::{LoanAccess, MetadataEvidence, MetadataSource, OpaqueCarrier};
+use crate::carrier::{
+    LoanAccess, MetadataEvidence, MetadataSource, OpaqueCarrier, ProtectionClaim,
+};
 use crate::forwarding::{ForwardError, ForwardReport};
 use crate::queue::QueueCapacity;
 use crate::routing::{RouteAdmission, RouteError, SubmitFinish, SubmitStart, UStreamerKernel};
@@ -395,10 +397,39 @@ impl StepOutcome {
 pub enum StepFault {
     /// Polling the ingress transport failed.
     IngressPoll(UStatusCode),
-    /// Inspecting the polled ingress lease failed; the lease was still
-    /// released (or its release failure was preserved in
-    /// [`DriverError::IngressRelease`]).
+    /// Inspecting the polled ingress lease failed before kernel admission;
+    /// no kernel ordinal was admitted and the lease was still released (or its
+    /// release failure was preserved in [`DriverError::IngressRelease`]).
     IngressInspect(UStatusCode),
+    /// Inspecting the polled ingress lease (`meta` or `metadata_bytes`) failed
+    /// after kernel admission; the admitted kernel ordinal was discarded and
+    /// released (recording a route loss), and the ingress lease was released.
+    IngressInspectAfterAdmission {
+        /// Kernel route identity.
+        route: u32,
+        /// Discarded occurrence ordinal.
+        ordinal: u64,
+        /// Transmit attempts started before the fault.
+        attempts: u32,
+        /// Failure status reported by the ingress transport.
+        status: UStatusCode,
+    },
+    /// Reading or copying payload bytes from the polled ingress lease
+    /// (`payload` or `copy_payload_into`) failed after kernel admission; the
+    /// egress reservation was aborted cleanly without retrying under egress
+    /// failure policy, the admitted kernel ordinal was discarded and released,
+    /// and the ingress lease was released.
+    IngressRead {
+        /// Kernel route identity.
+        route: u32,
+        /// Discarded occurrence ordinal.
+        ordinal: u64,
+        /// Transmit attempts started before the ingress read failed (`>= 1`).
+        attempts: u32,
+        /// Failure status reported by the ingress transport (or
+        /// [`UStatusCode::DATA_LOSS`] on payload length or presence mismatch).
+        status: UStatusCode,
+    },
     /// A kernel route or ordinal transition returned a [`RouteError`].
     Kernel(RouteError),
     /// Kernel admitted or reported a route identity different from
@@ -450,6 +481,24 @@ impl core::fmt::Display for StepFault {
         match self {
             Self::IngressPoll(code) => write!(f, "ingress poll failed: {code}"),
             Self::IngressInspect(code) => write!(f, "ingress lease inspection failed: {code}"),
+            Self::IngressInspectAfterAdmission {
+                route,
+                ordinal,
+                attempts,
+                status,
+            } => write!(
+                f,
+                "ingress lease inspection failed after admission on route {route} ordinal {ordinal} after {attempts} attempt(s): {status}"
+            ),
+            Self::IngressRead {
+                route,
+                ordinal,
+                attempts,
+                status,
+            } => write!(
+                f,
+                "ingress payload read failed on route {route} ordinal {ordinal} after {attempts} attempt(s): {status}"
+            ),
             Self::Kernel(err) => write!(f, "kernel state error: {err}"),
             Self::RouteMismatch { expected, actual } => write!(
                 f,
@@ -753,7 +802,9 @@ impl DrainSummary {
                 op: LeaseOp::EgressCommit | LeaseOp::EgressAbort,
                 exposure: CommitExposure::NotExposed,
                 ..
-            } => {
+            }
+            | StepFault::IngressInspectAfterAdmission { .. }
+            | StepFault::IngressRead { .. } => {
                 self.processed = self.processed.saturating_add(1);
                 self.not_forwarded = self.not_forwarded.saturating_add(1);
             }
@@ -814,7 +865,9 @@ impl core::fmt::Display for DrainError {
 impl core::error::Error for DrainError {}
 
 enum EgressAttemptError {
-    Ingress(UStatusCode),
+    IngressInspect(UStatusCode),
+    IngressRead(UStatusCode),
+    MetadataUnsupported,
     NotExposed(UStatusCode),
     Uncertain,
     AbortFailed {
@@ -897,6 +950,13 @@ impl<
         mark: DrainMark,
         wall: Option<u64>,
     ) -> Result<ForwardStep, DriverError> {
+        // Validate route identity before destructive `Rx::poll` so an unknown
+        // binding never consumes a queued frame from ingress.
+        if self.kernel.route(binding.route_id).is_none() {
+            return Err(DriverError::Step(StepFault::Kernel(
+                RouteError::UnknownRoute,
+            )));
+        }
         let lease = match self.ingress.poll(binding.ingress, mark) {
             Ok(Some(lease)) => lease,
             Ok(None) => return Ok(ForwardStep::Empty),
@@ -933,6 +993,12 @@ impl<
         wall: Option<u64>,
     ) -> Result<DrainSummary, DrainError> {
         let mut summary = DrainSummary::default();
+        if self.kernel.route(binding.route_id).is_none() {
+            return Err(DrainError {
+                summary,
+                error: DriverError::Step(StepFault::Kernel(RouteError::UnknownRoute)),
+            });
+        }
         while summary.processed < max_frames {
             match self.forward_one(binding, mark, wall) {
                 Ok(ForwardStep::Empty) => break,
@@ -1127,6 +1193,18 @@ impl<
                 }
             };
 
+        // This opaque safety driver performs no wire metadata conversion and
+        // cannot supply converted egress metadata bytes.
+        if matches!(placement.metadata, MetadataSource::Converted) {
+            self.discard_and_release_checked(route, ordinal, ForwardError::MetadataUnsupported)?;
+            return Ok(StepOutcome::Discarded {
+                route,
+                ordinal,
+                attempts: 0,
+                cause: ForwardError::MetadataUnsupported,
+            });
+        }
+
         let use_source_access = matches!(lease_access, LoanAccessClass::SourceAccess)
             || matches!(route_loan_access, LoanAccess::SourceAccess);
         let max_attempts: u32 = (route_retries as u32).saturating_add(1);
@@ -1153,7 +1231,7 @@ impl<
                 lease,
                 binding,
                 forwarded_len,
-                placement.metadata,
+                placement,
                 use_source_access,
             ) {
                 Ok(()) => {
@@ -1192,12 +1270,42 @@ impl<
                         Err(err) => return Err(StepFault::Kernel(err)),
                     }
                 }
-                Err(EgressAttemptError::Ingress(status)) => {
+                Err(EgressAttemptError::MetadataUnsupported) => {
+                    self.discard_and_release_checked(
+                        route,
+                        ordinal,
+                        ForwardError::MetadataUnsupported,
+                    )?;
+                    return Ok(StepOutcome::Discarded {
+                        route,
+                        ordinal,
+                        attempts: attempts_done,
+                        cause: ForwardError::MetadataUnsupported,
+                    });
+                }
+                Err(EgressAttemptError::IngressInspect(status)) => {
                     let cause = ForwardError::Failed {
                         status: status_to_refusal(status),
                     };
                     self.discard_and_release_checked(route, ordinal, cause)?;
-                    return Err(StepFault::IngressInspect(status));
+                    return Err(StepFault::IngressInspectAfterAdmission {
+                        route,
+                        ordinal,
+                        attempts: attempts_done,
+                        status,
+                    });
+                }
+                Err(EgressAttemptError::IngressRead(status)) => {
+                    let cause = ForwardError::Failed {
+                        status: status_to_refusal(status),
+                    };
+                    self.discard_and_release_checked(route, ordinal, cause)?;
+                    return Err(StepFault::IngressRead {
+                        route,
+                        ordinal,
+                        attempts: attempts_done,
+                        status,
+                    });
                 }
                 Err(EgressAttemptError::Uncertain) => {
                     let cause = self.settle_uncertain_checked(route, ordinal, &carrier, wall)?;
@@ -1315,20 +1423,33 @@ impl<
         lease: &RxLease,
         binding: ForwardingBinding,
         forwarded_len: Option<u32>,
-        metadata_source: MetadataSource,
+        placement: CarrierPlacement,
         use_source_access: bool,
     ) -> Result<(), EgressAttemptError> {
         let tx = {
             let meta = match self.ingress.meta(lease) {
                 Ok(meta) => meta,
-                Err(status) => return Err(EgressAttemptError::Ingress(status)),
+                Err(status) => return Err(EgressAttemptError::IngressInspect(status)),
             };
-            let encoded_meta = match metadata_source {
+            let encoded_meta = match placement.metadata {
                 MetadataSource::Reused => match self.ingress.metadata_bytes(lease) {
-                    Ok(bytes) => bytes,
-                    Err(status) => return Err(EgressAttemptError::Ingress(status)),
+                    Ok(Some(bytes)) => {
+                        if bytes.is_empty() {
+                            return Err(EgressAttemptError::MetadataUnsupported);
+                        }
+                        Some(bytes)
+                    }
+                    Ok(None) => {
+                        // A `Reused + Claimed` placement requires raw ingress metadata
+                        // bytes to forward unchanged; refuse structured-only fallback.
+                        if matches!(placement.claim, ProtectionClaim::Claimed) {
+                            return Err(EgressAttemptError::MetadataUnsupported);
+                        }
+                        None
+                    }
+                    Err(status) => return Err(EgressAttemptError::IngressInspect(status)),
                 },
-                MetadataSource::Converted => None,
+                MetadataSource::Converted => return Err(EgressAttemptError::MetadataUnsupported),
             };
             let reserve_len = match forwarded_len {
                 Some(len) => Some(up_core::platform::u32_to_usize(len)),
@@ -1351,34 +1472,45 @@ impl<
         let written = match forwarded_len {
             None => None,
             Some(expected_len) => {
+                let expected_usize = up_core::platform::u32_to_usize(expected_len);
                 let dst = match self.egress.slot_mut(&tx) {
                     Ok(slot) => slot,
                     Err(status) => {
                         return Err(self.abort_tx(tx, EgressAttemptError::NotExposed(status)));
                     }
                 };
+                let target = match dst.get_mut(..expected_usize) {
+                    Some(target) => target,
+                    None => {
+                        return Err(self.abort_tx(
+                            tx,
+                            EgressAttemptError::NotExposed(UStatusCode::RESOURCE_EXHAUSTED),
+                        ));
+                    }
+                };
                 if use_source_access {
                     // On `SourceAccess` routes, copy once via `copy_payload_into`
-                    // and never borrow `&[u8]` through `Rx::payload`.
-                    match self.ingress.copy_payload_into(lease, dst) {
+                    // into the exact forwarded-length prefix and never borrow
+                    // `&[u8]` through `Rx::payload`.
+                    match self.ingress.copy_payload_into(lease, target) {
                         Ok(Some(copied)) => {
                             if up_core::platform::usize_to_u32(copied) == Some(expected_len) {
                                 Some(expected_len)
                             } else {
                                 return Err(self.abort_tx(
                                     tx,
-                                    EgressAttemptError::NotExposed(UStatusCode::DATA_LOSS),
+                                    EgressAttemptError::IngressRead(UStatusCode::DATA_LOSS),
                                 ));
                             }
                         }
                         Ok(None) => {
                             return Err(self.abort_tx(
                                 tx,
-                                EgressAttemptError::NotExposed(UStatusCode::DATA_LOSS),
+                                EgressAttemptError::IngressRead(UStatusCode::DATA_LOSS),
                             ));
                         }
                         Err(status) => {
-                            return Err(self.abort_tx(tx, EgressAttemptError::NotExposed(status)));
+                            return Err(self.abort_tx(tx, EgressAttemptError::IngressRead(status)));
                         }
                     }
                 } else {
@@ -1387,32 +1519,20 @@ impl<
                             if up_core::platform::usize_to_u32(src.len()) != Some(expected_len) {
                                 return Err(self.abort_tx(
                                     tx,
-                                    EgressAttemptError::NotExposed(UStatusCode::DATA_LOSS),
+                                    EgressAttemptError::IngressRead(UStatusCode::DATA_LOSS),
                                 ));
                             }
-                            match dst.get_mut(..src.len()) {
-                                Some(target) => {
-                                    target.copy_from_slice(src);
-                                    Some(expected_len)
-                                }
-                                None => {
-                                    return Err(self.abort_tx(
-                                        tx,
-                                        EgressAttemptError::NotExposed(
-                                            UStatusCode::RESOURCE_EXHAUSTED,
-                                        ),
-                                    ));
-                                }
-                            }
+                            target.copy_from_slice(src);
+                            Some(expected_len)
                         }
                         Ok(None) => {
                             return Err(self.abort_tx(
                                 tx,
-                                EgressAttemptError::NotExposed(UStatusCode::DATA_LOSS),
+                                EgressAttemptError::IngressRead(UStatusCode::DATA_LOSS),
                             ));
                         }
                         Err(status) => {
-                            return Err(self.abort_tx(tx, EgressAttemptError::NotExposed(status)));
+                            return Err(self.abort_tx(tx, EgressAttemptError::IngressRead(status)));
                         }
                     }
                 }

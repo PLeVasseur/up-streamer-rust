@@ -204,9 +204,13 @@ struct CountingRx<'a> {
     forbid_payload: bool,
     payload_calls: core::cell::Cell<usize>,
     copy_calls: core::cell::Cell<usize>,
+    meta_calls: core::cell::Cell<usize>,
+    metadata_bytes_calls: core::cell::Cell<usize>,
     poll_calls: usize,
     release_calls: usize,
     fail_poll_after: Option<(usize, UStatusCode)>,
+    fail_meta_after: Option<(usize, UStatusCode)>,
+    fail_metadata_bytes_after: Option<(usize, UStatusCode)>,
     fail_payload: Option<UStatusCode>,
     fail_copy: Option<UStatusCode>,
     release_behavior: ReleaseBehavior,
@@ -221,9 +225,13 @@ impl<'a> CountingRx<'a> {
             forbid_payload,
             payload_calls: core::cell::Cell::new(0),
             copy_calls: core::cell::Cell::new(0),
+            meta_calls: core::cell::Cell::new(0),
+            metadata_bytes_calls: core::cell::Cell::new(0),
             poll_calls: 0,
             release_calls: 0,
             fail_poll_after: None,
+            fail_meta_after: None,
+            fail_metadata_bytes_after: None,
             fail_payload: None,
             fail_copy: None,
             release_behavior: ReleaseBehavior::PassThrough,
@@ -270,10 +278,24 @@ impl Rx for CountingRx<'_> {
     }
 
     fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+        let count = self.meta_calls.get();
+        self.meta_calls.set(count.saturating_add(1));
+        if let Some((after, code)) = self.fail_meta_after {
+            if count >= after {
+                return Err(code);
+            }
+        }
         self.inner.meta(lease)
     }
 
     fn metadata_bytes(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+        let count = self.metadata_bytes_calls.get();
+        self.metadata_bytes_calls.set(count.saturating_add(1));
+        if let Some((after, code)) = self.fail_metadata_bytes_after {
+            if count >= after {
+                return Err(code);
+            }
+        }
         self.inner.metadata_bytes(lease)
     }
 
@@ -1330,7 +1352,7 @@ fn failing_ingress_release_preserves_forwarded_uncertain_rejected_and_refused_ou
             ttl_ms: 50,
             reserve_len: Some(4),
             payload: Some(b"unc!"),
-            encoded_meta: None,
+            encoded_meta: Some(b"unc-meta"),
         },
     );
     let mark2 = ingress.drain_mark();
@@ -2268,5 +2290,508 @@ fn drain_preserves_partial_summary_and_accounts_deferred_capacity_loss() {
     );
     assert_eq!(kernel.forwarded(ROUTE_ID, ord_a), Ok(()));
     assert_eq!(kernel.forwarded(ROUTE_ID, ord_b), Ok(()));
+    assert_no_slot_leaks(&ingress, &egress, &kernel);
+}
+
+#[test]
+fn late_inspection_fault_counts_settled_loss_while_pre_admission_and_poll_do_not() {
+    let src = topic(0x210);
+    let mut ingress = Bus::new(TransportOrigin(1));
+    let mut egress = Bus::new(TransportOrigin(2));
+    let in_handle = setup_bus_route(&mut ingress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let out_handle = setup_bus_route(&mut egress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let mut kernel = make_kernel(make_descriptor(
+        src.clone(),
+        LoanAccess::Held,
+        64,
+        1,
+        OverflowStrategy::Oldest,
+    ));
+    let binding = ForwardingBinding {
+        route_id: ROUTE_ID,
+        ingress: in_handle,
+        egress: out_handle,
+        metadata: MetadataEvidence::reused(
+            0,
+            CoverageChange::Unchanged,
+            ProtectionClaim::Unclaimed,
+        ),
+        native_representation: None,
+    };
+
+    // Case 1: Frame 1 forwards cleanly; frame 2 fails `metadata_bytes` AFTER kernel
+    // admission -> kernel discards & releases ordinal 1 (1 loss), and DrainSummary MUST
+    // count the settled loss as `(processed=2, forwarded=1, not_forwarded=1)`.
+    for seq in 0..2 {
+        enqueue_on_ingress(
+            &mut ingress,
+            in_handle,
+            IngressFrame {
+                source: &src,
+                id: uuid_at(CREATED_MS, seq),
+                ttl_ms: 50,
+                reserve_len: Some(4),
+                payload: Some(b"late"),
+                encoded_meta: Some(b"hdr"),
+            },
+        );
+    }
+    let mark = ingress.drain_mark();
+    let (release_calls, err) = {
+        let mut rx = CountingRx::new(&mut ingress, false);
+        rx.fail_metadata_bytes_after = Some((1, UStatusCode::FAILED_PRECONDITION));
+        let err = ForwardDriver::new(&mut kernel, &mut rx, &mut egress)
+            .drain(binding, mark, 4, Some(WALL_MS))
+            .expect_err("second frame metadata_bytes fails after admission");
+        (rx.release_calls, err)
+    };
+    assert_eq!(release_calls, 2);
+    assert_eq!(
+        err,
+        DrainError {
+            summary: DrainSummary {
+                processed: 2,
+                forwarded: 1,
+                uncertain_commits: 0,
+                deferred_lost: 0,
+                not_forwarded: 1,
+            },
+            error: DriverError::Step(StepFault::IngressInspectAfterAdmission {
+                route: ROUTE_ID,
+                ordinal: 1,
+                attempts: 1,
+                status: UStatusCode::FAILED_PRECONDITION,
+            }),
+        }
+    );
+    assert_eq!(
+        kernel
+            .losses(ROUTE_ID)
+            .expect("losses")
+            .count(ForwardError::Failed {
+                status: RefusalCode::UNKNOWN,
+            }),
+        1
+    );
+    let out_mark = egress.drain_mark();
+    let l = egress
+        .poll(out_handle, out_mark)
+        .expect("egress poll")
+        .expect("frame 1 committed");
+    let _ = egress.release(l).expect("release");
+    assert_no_slot_leaks(&ingress, &egress, &kernel);
+
+    // Case 2: Pre-admission `meta` inspection fault on frame 2 does NOT admit a kernel
+    // ordinal and is NOT counted as a settled frame in DrainSummary `(1, 1, 0)`.
+    for seq in 10..12 {
+        enqueue_on_ingress(
+            &mut ingress,
+            in_handle,
+            IngressFrame {
+                source: &src,
+                id: uuid_at(CREATED_MS, seq),
+                ttl_ms: 50,
+                reserve_len: Some(4),
+                payload: Some(b"pre!"),
+                encoded_meta: Some(b"hdr"),
+            },
+        );
+    }
+    let mark2 = ingress.drain_mark();
+    let err2 = {
+        let mut rx = CountingRx::new(&mut ingress, false);
+        // Frame 1 calls `meta()` twice (pre-admission + attempt_egress_send); fail on call 2
+        // (frame 2 pre-admission).
+        rx.fail_meta_after = Some((2, UStatusCode::FAILED_PRECONDITION));
+        ForwardDriver::new(&mut kernel, &mut rx, &mut egress)
+            .drain(binding, mark2, 4, Some(WALL_MS))
+            .expect_err("frame 2 pre-admission meta fails")
+    };
+    assert_eq!(
+        err2,
+        DrainError {
+            summary: DrainSummary {
+                processed: 1,
+                forwarded: 1,
+                uncertain_commits: 0,
+                deferred_lost: 0,
+                not_forwarded: 0,
+            },
+            error: DriverError::Step(StepFault::IngressInspect(UStatusCode::FAILED_PRECONDITION)),
+        }
+    );
+    // Kernel loss count stays at 1 (from Case 1); pre-admission fault added 0 kernel losses.
+    assert_eq!(
+        kernel
+            .losses(ROUTE_ID)
+            .expect("losses")
+            .count(ForwardError::Failed {
+                status: RefusalCode::UNKNOWN,
+            }),
+        1
+    );
+    let out_mark2 = egress.drain_mark();
+    let l2 = egress
+        .poll(out_handle, out_mark2)
+        .expect("egress poll")
+        .expect("frame 1 committed");
+    let _ = egress.release(l2).expect("release");
+    assert_no_slot_leaks(&ingress, &egress, &kernel);
+}
+
+#[test]
+fn unknown_route_binding_rejected_before_destructive_poll() {
+    let src = topic(0x211);
+    let mut ingress = Bus::new(TransportOrigin(1));
+    let mut egress = Bus::new(TransportOrigin(2));
+    let in_handle = setup_bus_route(&mut ingress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let out_handle = setup_bus_route(&mut egress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let mut kernel = make_kernel(make_descriptor(
+        src.clone(),
+        LoanAccess::Held,
+        64,
+        1,
+        OverflowStrategy::Oldest,
+    ));
+
+    enqueue_on_ingress(
+        &mut ingress,
+        in_handle,
+        IngressFrame {
+            source: &src,
+            id: uuid_at(CREATED_MS, 1),
+            ttl_ms: 50,
+            reserve_len: Some(6),
+            payload: Some(b"intact"),
+            encoded_meta: Some(b"meta"),
+        },
+    );
+
+    let unknown_binding = ForwardingBinding {
+        route_id: 999,
+        ingress: in_handle,
+        egress: out_handle,
+        metadata: MetadataEvidence::reused(
+            0,
+            CoverageChange::Unchanged,
+            ProtectionClaim::Unclaimed,
+        ),
+        native_representation: None,
+    };
+
+    let mark = ingress.drain_mark();
+    let (poll_calls, err_one, err_drain) = {
+        let mut rx = CountingRx::new(&mut ingress, false);
+        let mut driver = ForwardDriver::new(&mut kernel, &mut rx, &mut egress);
+        let err_one = driver
+            .forward_one(unknown_binding, mark, Some(WALL_MS))
+            .expect_err("unknown route must fail");
+        let err_drain = driver
+            .drain(unknown_binding, mark, 4, Some(WALL_MS))
+            .expect_err("unknown route drain must fail");
+        (rx.poll_calls, err_one, err_drain)
+    };
+    assert_eq!(
+        poll_calls, 0,
+        "unknown route MUST NOT destructively poll ingress"
+    );
+    assert_eq!(
+        err_one,
+        DriverError::Step(StepFault::Kernel(
+            up_streamer_core::RouteError::UnknownRoute
+        ))
+    );
+    assert_eq!(err_drain.summary, DrainSummary::default());
+    assert_eq!(err_drain.error, err_one);
+
+    // Frame is still intact in ingress and forwards cleanly with the real binding.
+    let valid_binding = ForwardingBinding {
+        route_id: ROUTE_ID,
+        ..unknown_binding
+    };
+    let step = ForwardDriver::new(&mut kernel, &mut ingress, &mut egress)
+        .forward_one(valid_binding, mark, Some(WALL_MS))
+        .expect("valid binding forwards preserved frame");
+    assert!(matches!(
+        step,
+        ForwardStep::Forwarded {
+            payload_bytes: Some(6),
+            ..
+        }
+    ));
+    let out_mark = egress.drain_mark();
+    let lease = egress
+        .poll(out_handle, out_mark)
+        .expect("poll")
+        .expect("ready");
+    assert_eq!(egress.payload(&lease), Ok(Some(&b"intact"[..])));
+    let _ = egress.release(lease).expect("release");
+    assert_no_slot_leaks(&ingress, &egress, &kernel);
+}
+
+#[test]
+fn ingress_payload_read_and_copy_faults_preserve_origin_and_never_retry_egress() {
+    // Part A: Held route (`Rx::payload` fails with normally-retryable UNAVAILABLE):
+    // must abort egress once, NEVER retry egress, discard kernel slot, and report IngressRead.
+    {
+        let src = topic(0x212);
+        let mut ingress = Bus::new(TransportOrigin(1));
+        let mut egress = Bus::new(TransportOrigin(2));
+        let in_handle = setup_bus_route(&mut ingress, &src, AdmissionPath::DirectTrustedSealed, 64);
+        let out_handle = setup_bus_route(&mut egress, &src, AdmissionPath::DirectTrustedSealed, 64);
+        let mut kernel = make_kernel(make_descriptor(
+            src.clone(),
+            LoanAccess::Held,
+            64,
+            2,
+            OverflowStrategy::Oldest,
+        ));
+        let binding = ForwardingBinding {
+            route_id: ROUTE_ID,
+            ingress: in_handle,
+            egress: out_handle,
+            metadata: MetadataEvidence::reused(
+                0,
+                CoverageChange::Unchanged,
+                ProtectionClaim::Unclaimed,
+            ),
+            native_representation: None,
+        };
+        enqueue_on_ingress(
+            &mut ingress,
+            in_handle,
+            IngressFrame {
+                source: &src,
+                id: uuid_at(CREATED_MS, 1),
+                ttl_ms: 50,
+                reserve_len: Some(4),
+                payload: Some(b"read"),
+                encoded_meta: None,
+            },
+        );
+        let mark = ingress.drain_mark();
+        let (reserve_calls, abort_calls, commit_calls, err) = {
+            let mut rx = CountingRx::new(&mut ingress, false);
+            rx.fail_payload = Some(UStatusCode::UNAVAILABLE);
+            let mut tx = FaultTx::new(&mut egress, CommitBehavior::PassThrough);
+            let err = ForwardDriver::new(&mut kernel, &mut rx, &mut tx)
+                .drain(binding, mark, 4, Some(WALL_MS))
+                .expect_err("ingress payload read fault must stop drain");
+            (tx.reserve_calls, tx.abort_calls, tx.commit_calls, err)
+        };
+        assert_eq!(
+            reserve_calls, 1,
+            "ingress read fault must NOT retry egress reserve"
+        );
+        assert_eq!(abort_calls, 1);
+        assert_eq!(commit_calls, 0);
+        assert_eq!(
+            err,
+            DrainError {
+                summary: DrainSummary {
+                    processed: 1,
+                    forwarded: 0,
+                    uncertain_commits: 0,
+                    deferred_lost: 0,
+                    not_forwarded: 1,
+                },
+                error: DriverError::Step(StepFault::IngressRead {
+                    route: ROUTE_ID,
+                    ordinal: 0,
+                    attempts: 1,
+                    status: UStatusCode::UNAVAILABLE,
+                }),
+            }
+        );
+        assert_no_slot_leaks(&ingress, &egress, &kernel);
+    }
+
+    // Part B: SourceAccess route (`Rx::copy_payload_into` fails with FAILED_PRECONDITION):
+    // must abort egress once, report IngressRead (preserving ingress origin), zero leaks.
+    {
+        let src = topic(0x213);
+        let mut ingress = Bus::new(TransportOrigin(3));
+        let mut egress = Bus::new(TransportOrigin(4));
+        let in_handle = setup_bus_route(
+            &mut ingress,
+            &src,
+            AdmissionPath::SnapshotUntrustedWriter,
+            64,
+        );
+        let out_handle = setup_bus_route(&mut egress, &src, AdmissionPath::DirectTrustedSealed, 64);
+        let mut kernel = make_kernel(make_descriptor(
+            src.clone(),
+            LoanAccess::SourceAccess,
+            64,
+            2,
+            OverflowStrategy::Oldest,
+        ));
+        let binding = ForwardingBinding {
+            route_id: ROUTE_ID,
+            ingress: in_handle,
+            egress: out_handle,
+            metadata: MetadataEvidence::reused(
+                0,
+                CoverageChange::Unchanged,
+                ProtectionClaim::Unclaimed,
+            ),
+            native_representation: Some(42),
+        };
+        enqueue_on_ingress(
+            &mut ingress,
+            in_handle,
+            IngressFrame {
+                source: &src,
+                id: uuid_at(CREATED_MS, 2),
+                ttl_ms: 50,
+                reserve_len: Some(4),
+                payload: Some(b"copy"),
+                encoded_meta: None,
+            },
+        );
+        let mark = ingress.drain_mark();
+        let (reserve_calls, abort_calls, commit_calls, err) = {
+            let mut rx = CountingRx::new(&mut ingress, true);
+            rx.fail_copy = Some(UStatusCode::FAILED_PRECONDITION);
+            let mut tx = FaultTx::new(&mut egress, CommitBehavior::PassThrough);
+            let err = ForwardDriver::new(&mut kernel, &mut rx, &mut tx)
+                .forward_one(binding, mark, Some(WALL_MS))
+                .expect_err("ingress copy fault must preserve ingress origin");
+            (tx.reserve_calls, tx.abort_calls, tx.commit_calls, err)
+        };
+        assert_eq!(reserve_calls, 1);
+        assert_eq!(abort_calls, 1);
+        assert_eq!(commit_calls, 0);
+        assert_eq!(
+            err,
+            DriverError::Step(StepFault::IngressRead {
+                route: ROUTE_ID,
+                ordinal: 0,
+                attempts: 1,
+                status: UStatusCode::FAILED_PRECONDITION,
+            })
+        );
+        assert_no_slot_leaks(&ingress, &egress, &kernel);
+    }
+}
+
+#[test]
+fn metadata_evidence_validated_against_actual_wire_operation() {
+    let src = topic(0x214);
+    let mut ingress = Bus::new(TransportOrigin(1));
+    let mut egress = Bus::new(TransportOrigin(2));
+    let in_handle = setup_bus_route(&mut ingress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let out_handle = setup_bus_route(&mut egress, &src, AdmissionPath::DirectTrustedSealed, 64);
+    let mut kernel = make_kernel(make_descriptor(
+        src.clone(),
+        LoanAccess::Held,
+        64,
+        2,
+        OverflowStrategy::Oldest,
+    ));
+
+    // Case 1: `Reused + Claimed` without raw metadata bytes MUST be refused before egress reserve.
+    enqueue_on_ingress(
+        &mut ingress,
+        in_handle,
+        IngressFrame {
+            source: &src,
+            id: uuid_at(CREATED_MS, 1),
+            ttl_ms: 50,
+            reserve_len: Some(4),
+            payload: Some(b"raw0"),
+            encoded_meta: None,
+        },
+    );
+    let claimed_binding = ForwardingBinding {
+        route_id: ROUTE_ID,
+        ingress: in_handle,
+        egress: out_handle,
+        metadata: MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Claimed),
+        native_representation: None,
+    };
+    let mark1 = ingress.drain_mark();
+    let (reserves1, step1) = {
+        let mut tx = FaultTx::new(&mut egress, CommitBehavior::PassThrough);
+        let step = ForwardDriver::new(&mut kernel, &mut ingress, &mut tx)
+            .forward_one(claimed_binding, mark1, Some(WALL_MS))
+            .expect("missing raw metadata for Claimed must discard cleanly");
+        (tx.reserve_calls, step)
+    };
+    assert_eq!(reserves1, 0, "must not reserve egress without raw metadata");
+    assert_eq!(
+        step1,
+        ForwardStep::Discarded {
+            route: ROUTE_ID,
+            ordinal: 0,
+            attempts: 1,
+            cause: ForwardError::MetadataUnsupported,
+            ingress_release: ReleaseOutcome::ExclusiveScrubbed,
+        }
+    );
+    assert_eq!(
+        kernel
+            .losses(ROUTE_ID)
+            .expect("losses")
+            .count(ForwardError::MetadataUnsupported),
+        1
+    );
+    assert_no_slot_leaks(&ingress, &egress, &kernel);
+
+    // Case 2: `Converted` without converted bytes on opaque ForwardDriver MUST be refused
+    // before any egress reserve.
+    enqueue_on_ingress(
+        &mut ingress,
+        in_handle,
+        IngressFrame {
+            source: &src,
+            id: uuid_at(CREATED_MS, 2),
+            ttl_ms: 50,
+            reserve_len: Some(4),
+            payload: Some(b"conv"),
+            encoded_meta: Some(b"orig-meta"),
+        },
+    );
+    let converted_binding = ForwardingBinding {
+        route_id: ROUTE_ID,
+        ingress: in_handle,
+        egress: out_handle,
+        metadata: MetadataEvidence::converted(
+            0,
+            CoverageChange::Unchanged,
+            CoverageChange::Unchanged,
+            ProtectionClaim::Unclaimed,
+        ),
+        native_representation: None,
+    };
+    let mark2 = ingress.drain_mark();
+    let (reserves2, step2) = {
+        let mut tx = FaultTx::new(&mut egress, CommitBehavior::PassThrough);
+        let step = ForwardDriver::new(&mut kernel, &mut ingress, &mut tx)
+            .forward_one(converted_binding, mark2, Some(WALL_MS))
+            .expect("Converted without converted bytes must discard cleanly");
+        (tx.reserve_calls, step)
+    };
+    assert_eq!(
+        reserves2, 0,
+        "must not reserve egress for Converted without converted bytes"
+    );
+    assert_eq!(
+        step2,
+        ForwardStep::Discarded {
+            route: ROUTE_ID,
+            ordinal: 1,
+            attempts: 0,
+            cause: ForwardError::MetadataUnsupported,
+            ingress_release: ReleaseOutcome::ExclusiveScrubbed,
+        }
+    );
+    assert_eq!(
+        kernel
+            .losses(ROUTE_ID)
+            .expect("losses")
+            .count(ForwardError::MetadataUnsupported),
+        2
+    );
     assert_no_slot_leaks(&ingress, &egress, &kernel);
 }
