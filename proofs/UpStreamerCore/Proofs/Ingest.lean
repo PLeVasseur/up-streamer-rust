@@ -99,84 +99,19 @@ theorem park_refuses_full (r : Route) (s : State) (i : Nat) (t : Ticket) (wall :
   · cases ho : r.overflow <;> simp_all
   · rw [h]; cases r.overflow <;> rfl
 
+theorem cast_u8_u16_val (x : Std.U8) : (UScalar.cast .U16 x).val = x.val :=
+  UScalar.cast_val_mod_pow_greater_numBits_eq .U16 x (by simp [UScalarTy.numBits])
+
 /-! ## Taking and refusing -/
 
 section
-variable {key : Uri → Std.U64} {L : routing.RouteLane S R M E} {r : Route} {s : State}
+variable {L : routing.RouteLane S R M E} {r : Route} {s : State}
 
-theorem room_for_next (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.capacity) :
+theorem room_for_next (hl : LaneMatches L r s) (hcap : s.occupied.length < r.capacity) :
     (heldOf L.slots).length < S.val ∧ L.next.val ∉ heldOf L.slots := by
   have := hl.storage
   rw [hl.held.length_eq]
   exact ⟨by omega, fun h => (next_fresh hl).1 (by rw [← hl.next]; exact hl.held.mem_iff.mp h)⟩
-
-theorem expiry_ne_encoding (f : Frame) (wall : Option Nat) (k : Nat) :
-    expiry f wall ≠ some (.encoding k) := by
-  unfold expiry
-  by_cases h1 : (f.ttl == 0) = true
-  · simp [h1]
-  · simp only [h1, Bool.false_eq_true, ite_false]
-    cases wall with
-    | none => simp
-    | some now =>
-      by_cases h2 : now > f.id.created + f.ttl.toNat <;> simp [h2]
-
-/-- Any refusal produced by `refusalNative` for route `r` lies in `r`'s loss-counter domain. -/
-theorem refusalNative_inDomain (r : Route) (declared : List NativeIdentity)
-    (ing eg : NativeIdentity) (closed : Bool) (wall : Option Nat) (f : Frame)
-    (why : Cause) (h : refusalNative r declared ing eg closed wall f = some why) :
-    inDomain r why = true := by
-  cases why with
-  | encoding k =>
-    unfold refusalNative at h
-    rcases hxp : expiry f wall with _ | e
-    · rw [hxp] at h
-      cases closed
-      · simp only [Bool.false_eq_true, ite_false] at h
-        unfold limitsNative limitsNativeUnder at h
-        by_cases h1 : (f.source == r.source && decide (headerWidth f > r.envelopeSlots)) = true
-        · simp [h1] at h
-        · simp only [h1, Bool.false_eq_true, ite_false] at h
-          by_cases h2 : (f.source != r.source) = true
-          · simp [h2] at h
-          · simp only [h2, Bool.false_eq_true, ite_false] at h
-            by_cases h3 : (!envelope f || decide (width f > r.envelopeSlots)) = true
-            · simp [h3] at h
-            · simp only [h3, Bool.false_eq_true, ite_false] at h
-              by_cases h4 : (!metadataOK r.semantics r f) = true
-              · simp [h4] at h
-              · simp only [h4, Bool.false_eq_true, ite_false] at h
-                cases hp : f.payload with
-                | absent =>
-                  simp only [checkNative, checkPayload, hp] at h
-                  split_ifs at h <;> cases h
-                | native n x i st =>
-                  simp only [checkNative, checkPayload, hp, HOrElse.hOrElse, OrElse.orElse,
-                    Option.orElse] at h
-                  split_ifs at h <;> cases h
-                | serialized enc bs =>
-                  simp only [checkNative, checkPayload, hp] at h
-                  rcases henc : r.encoding with _ | ⟨filt, admitted⟩
-                  · simp only [henc] at h; split_ifs at h <;> cases h
-                  · simp only [henc] at h
-                    by_cases hmem : admitted.contains enc = true
-                    · simp only [hmem, ite_true] at h; split_ifs at h <;> cases h
-                    · simp only [hmem, Bool.false_eq_true, ite_false] at h
-                      cases h
-                      simp [inDomain, henc]
-      · simp at h
-    · rw [hxp] at h
-      simp only [Option.some.injEq] at h
-      subst h
-      exact absurd hxp (expiry_ne_encoding f wall k)
-  | _ => rfl
-
-/-- Any refusal produced by `routeRefusal` for route `r` lies in `r`'s loss-counter domain. -/
-theorem routeRefusal_inDomain (r : Route) (closed : Bool) (wall : Option Nat) (f : Frame)
-    (why : Cause) (h : routeRefusal r closed wall f = some why) : inDomain r why = true := by
-  unfold routeRefusal at h
-  cases hi : r.ingressNative <;> cases he : r.egressNative <;> simp only [hi, he] at h
-  all_goals exact refusalNative_inDomain r _ _ _ closed wall f why h
 
 /-- Any victim cause produced by `victimCause` lies in every route's loss-counter domain. -/
 theorem victimCause_inDomain (r : Route) (s : State) (x : Nat) (wall : Option Nat) :
@@ -194,49 +129,56 @@ theorem victimCause_inDomain (r : Route) (s : State) (x : Nat) (wall : Option Na
 
 /-- `refuse` counts the cause, keeps the slot as discarded and denotes the accounted state. `u` is the
 spec state after the slot was taken. -/
-theorem refuse_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.capacity)
+theorem refuse_spec (hl : LaneMatches L r s) (hcap : s.occupied.length < r.capacity)
     (n1 : Std.U64) (hn1 : n1.val = s.next + 1) (e : forwarding.ForwardError)
     (hdom : inDomain r (absCause e) = true) (u : State)
     (h1 : u.next = s.next + 1) (h2 : u.occupied = s.next :: s.occupied) (h3 : u.gate = s.gate)
-    (h4 : u.owners = s.owners) (h5 : ∀ n, n ≠ s.next → u.pending n = s.pending n)
+    (h4 : u.owners = s.owners) (htx : u.tx = s.tx)
+    (h5 : ∀ n, n ≠ s.next → u.pending n = s.pending n)
     (h6 : u.journal = s.journal) (input : Option Frame) (who : CounterOwner) (rev : Reverse) :
     ∃ L', routing.RouteLane.impl.refuse { L with next := n1 } L.next e =
         ok (.Refused L.route.descriptor.id L.next e, L') ∧
       L'.route = L.route ∧ L'.next = n1 ∧
       (∃ b, forwarding.LossCounters.impl.record L.losses e = ok (b, L'.losses)) ∧
-      LaneMatches key L' r (account r u s.next input (absCause e) who rev) := by
+      LaneMatches L' r (account r u s.next input (absCause e) who rev) := by
   obtain ⟨hv, hf⟩ := room_for_next hl hcap
   obtain ⟨f1, f2, f3, f4⟩ := next_fresh hl
-  obtain ⟨sl, h7, hw, hh, hlv, haw⟩ := ledger_take_discarded L.slots hl.slotsWf hv L.next hf
+  obtain ⟨sl, h7, hw, hh, hlv, haw, hslive⟩ := ledger_take_discarded L.slots hl.slotsWf hv L.next hf
   obtain ⟨b, lc, h8, hb, hflt, _⟩ := LossCounters_record_spec L.losses e
   rw [cell_inDomain hl, hdom] at hb
   subst hb
-  obtain ⟨d1, d2, d3, d4, d5, d6, l, d7, dc⟩ := account_open r u s.next input (absCause e) who rev none
-    (by rw [h6]; exact f3)
+  obtain ⟨d1, d2, d3, d4, dtx, d5, d6, l, d7, dc⟩ :=
+    account_open r u s.next input (absCause e) who rev none (by rw [h6]; exact f3)
   refine ⟨{ L with next := n1, slots := sl, losses := lc },
     by simp [routing.RouteLane.impl.refuse, h7, h8, routing.ForwardRoute.impl.id], rfl, rfl, ⟨true, h8⟩, ?_⟩
   rw [hl.next] at hh haw
   refine lane_refused (L' := { L with next := n1, slots := sl, losses := lc }) hl rfl rfl rfl hflt hn1
-    hl.noFault hw hh hlv haw (by rw [d1, h1]) (by rw [d2, h2]) (by rw [d3, h3])
-    (by rw [d4, h4, List.erase_of_not_mem f4]) (fun n => ?_) (fun n hn => by rw [d6 n hn, h6])
-    ⟨l, d7⟩ (hl.losses.record hl.filter h8 (Or.inl ⟨rfl, d1.trans h1⟩) f3 d7
+    hl.noFault hw hh hlv haw hslive (by rw [d1, h1]) (by rw [d2, h2]) (by rw [d3, h3])
+    (by rw [d4, h4, List.erase_of_not_mem f4]) (by rw [dtx, htx]) (fun n => ?_)
+    (fun n hn => by rw [d6 n hn, h6]) ⟨l, d7⟩
+    (hl.losses.record hl.filter h8 (Or.inl ⟨rfl, d1.trans h1⟩) f3 d7
       (fun n hn => by rw [d6 n hn, h6]) dc)
   rw [d5]
   by_cases h : n = s.next
   · rw [ite_eq_left h, h, f2]
   · rw [ite_eq_right h, h5 n h]
 
-/-- `go_live` records the taken ordinal as live. -/
-theorem go_live_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.capacity)
-    (L1 : routing.RouteLane S R M E) (h : L1.slots = L.slots) :
-    ∃ sl, routing.RouteLane.impl.go_live L1 L.next = ok (true, { L1 with slots := sl }) ∧ SlotsWf sl ∧
+/-- `go_live` records the taken ordinal as live with its initial stage and retry fuel. -/
+theorem go_live_spec (hl : LaneMatches L r s) (hcap : s.occupied.length < r.capacity)
+    (L1 : routing.RouteLane S R M E) (h : L1.slots = L.slots)
+    (stage : forwarding.SettlementState) (fuel : Std.U16) :
+    ∃ sl, routing.RouteLane.impl.go_live L1 L.next stage fuel = ok (true, { L1 with slots := sl }) ∧
+      SlotsWf sl ∧
       (heldOf sl).Perm (s.next :: heldOf L.slots) ∧
       (∀ n, n ∈ liveOf sl ↔ n = s.next ∨ n ∈ liveOf L.slots) ∧
-      ∀ n, n ∈ awaitingOf sl ↔ n ∈ awaitingOf L.slots := by
+      (∀ n, n ∈ awaitingOf sl ↔ n ∈ awaitingOf L.slots) ∧
+      (∀ occ, slots.ForwardSlot.Live occ ∈ sl.slots.val ↔
+        occ = ⟨L.next, stage, fuel, 0#u32⟩ ∨ slots.ForwardSlot.Live occ ∈ L.slots.slots.val) := by
   obtain ⟨hv, hf⟩ := room_for_next hl hcap
-  obtain ⟨sl, h7, hw, hh, hlv, haw⟩ := ledger_take_live L.slots hl.slotsWf hv L.next hf
+  obtain ⟨sl, h7, hw, hh, hlv, haw, hslive⟩ :=
+    ledger_take_live L.slots hl.slotsWf hv ⟨L.next, stage, fuel, 0#u32⟩ hf
   rw [hl.next] at hh hlv
-  exact ⟨sl, by simp [routing.RouteLane.impl.go_live, h, h7], hw, hh, hlv, haw⟩
+  exact ⟨sl, by simp [routing.RouteLane.impl.go_live, h, h7], hw, hh, hlv, haw, hslive⟩
 
 /-! ## Eviction -/
 
@@ -244,14 +186,15 @@ theorem go_live_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.
 the newcomer is refused for `Full`. Otherwise the victim is the head `x` of `State.parked`: its
 reservation goes to the newcomer, its slot stays held until ordinal `x` is released, and it is
 counted with its own `victimCause`. -/
-theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.capacity)
+theorem evict_spec (hl : LaneMatches L r s) (hcap : s.occupied.length < r.capacity)
     (n1 : Std.U64) (hn1 : n1.val = s.next + 1) (f : Frame) (c : carrier.OpaqueCarrier)
-    (hc : CarrierMatches key r f c) (hroom : hasRoom r s s.next = false)
+    (hc : CarrierMatches r f c) (hroom : hasRoom r s s.next = false)
     (hov : r.overflow = .oldest) (p : carrier.CarrierPlacement) (wall : Option Std.U64)
-    (rev : Reverse) (t0 t : Ticket) (ht : t.frame = f) :
+    (rev : Reverse) (t0 t : Ticket) (ht : t.frame = f) (hfuel : t.fuel = r.retries + 1)
+    (hfaith : faithfulUnder r.semantics r t.frame t.carrier = true) :
     ∃ res L', routing.RouteLane.impl.evict { L with next := n1 } c L.next p wall = ok (res, L') ∧
       L'.route = L.route ∧ L'.next = n1 ∧
-      LaneMatches key L' r (park r (hold (takeSlot s (some f)) s.next t0) s.next t
+      LaneMatches L' r (park r (hold (takeSlot s (some f)) s.next t0) s.next t
         (wall.map (·.val)) rev) ∧
       (s.parked = [] → res = .Refused L.route.descriptor.id L.next .Full ∧
         ∃ b, forwarding.LossCounters.impl.record L.losses .Full = ok (b, L'.losses)) ∧
@@ -274,8 +217,8 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
   rcases hpk : s.parked with _ | ⟨x, rest⟩
   · have : vo = none := by rw [hpk] at hvm; cases vo <;> simp_all
     subst this
-    obtain ⟨L', h, hr, hn, hrecord, hm⟩ := refuse_spec hl hcap n1 hn1 .Full rfl u rfl rfl rfl rfl hup rfl
-      (some t.frame) .worker rev
+    obtain ⟨L', h, hr, hn, hrecord, hm⟩ := refuse_spec hl hcap n1 hn1 .Full rfl u rfl rfl rfl rfl rfl
+      hup rfl (some t.frame) .worker rev
     refine ⟨_, L', h, hr, hn, ?_, fun _ => ⟨rfl, hrecord⟩, fun _ _ hx => (by cases hx)⟩
     rw [park_refuses_full r u s.next t _ rev huroom (Or.inr (by rw [hupk, hpk]))]
     exact hm
@@ -287,7 +230,6 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
     have hxn : x ≠ s.next := fun h => f4 (h ▸ hxo)
     have hxp : (s.pending x).isSome := owner_open hl hxo
     have hxj : s.journal x = none := hl.opened x hxp
-    -- the retained description of the victim is the one of its open ticket
     obtain ⟨e1, he1, he1o⟩ : ∃ e1, heldBy L.reservations vi = some e1 ∧ e1.ordinal = vi := by
       rw [← hl.owners] at hxo
       obtain ⟨e0, h0, h0x⟩ := List.mem_map.mp hxo
@@ -298,21 +240,19 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
       exact ⟨e1, he1, by simpa using List.find?_some he1⟩
     obtain ⟨vt, hvt, _, hcm⟩ := hl.tickets e1 (List.mem_of_find?_eq_some he1)
     rw [he1o, hvx] at hvt
-    obtain ⟨e, hve, hcause⟩ := victim_cause_spec key r vt.frame e1.frame hcm s x vt hvt rfl
-      (if L.closure.isSome then .Closed else .Open) (lane_gate_spec key L r s hl).symm wall
-    -- drop the victim
+    obtain ⟨e, hve, hcause⟩ := victim_cause_spec r vt.frame e1.frame hcm s x vt hvt rfl
+      (if L.closure.isSome then .Closed else .Open) (lane_gate_spec L r s hl).symm wall
     obtain ⟨resRm, q1, hrm, hrmOk, _, ho1, hw1, hb1, hent1⟩ :=
       ForwardQueue_remove_spec L.reservations hl.wf s hl.owners vi
     have hrmEq : resRm = .Ok () := hrmOk (by rw [hvx]; simpa using hxo)
     subst hrmEq
-    obtain ⟨sl1, h1, hsw1, hsh1, hsl1, hsa1⟩ := ledger_discard L.slots hl.slotsWf vi
+    obtain ⟨sl1, h1, hsw1, hsh1, hsl1, hsa1, hslive1⟩ := ledger_discard L.slots hl.slotsWf vi
       ((hl.alive _).mpr (by rw [hvx]; exact hxp))
     obtain ⟨b, lc, hrec, hbRec, hflt, _⟩ := LossCounters_record_spec L.losses e
     have hdomE : inDomain r (absCause e) = true := by
       rw [hcause]; exact victimCause_inDomain r s x (wall.map (·.val))
     rw [cell_inDomain hl, hdomE] at hbRec
     subst hbRec
-    -- the spec's final state
     have hvc : victimCause u x (wall.map (·.val)) = victimCause s x (wall.map (·.val)) := by
       unfold victimCause; rw [hup x hxn]; rfl
     have huj : u.journal x = none := hxj
@@ -320,17 +260,17 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
     have hpark := park_evicts_oldest r u s.next t (wall.map (·.val)) rev x rest vt huroom hov
       (by rw [hupk]; exact hpk) hl.retained hupx huj
     rw [drop_eq_account r u x _ rev none vt hupx, hvc] at hpark
-    obtain ⟨d1, d2, d3, d4, d5, d6, l, d7, dc⟩ := account_open r u x (some vt.frame)
+    obtain ⟨d1, d2, d3, d4, dtx, d5, d6, l, d7, dc⟩ := account_open r u x (some vt.frame)
       (victimCause s x (wall.map (·.val))) .worker rev none huj
     set d := account r u x (some vt.frame) (victimCause s x (wall.map (·.val))) .worker rev none with hd
-    -- the state between dropping the victim and retaining the newcomer
     let s1 : State := { enqueue d s.next t with
       next := s.next, occupied := s.occupied, owners := s.owners.erase x
       pending := fun n => if n = x then none else s.pending n }
     let L1 : routing.RouteLane S R M E := { L with reservations := q1, slots := sl1, losses := lc }
-    have hl1 : LaneMatches key L1 r s1 := by
+    have hl1 : LaneMatches L1 r s1 := by
       refine lane_closed (L' := L1) (s' := s1) hl vi (by rw [hvx]; exact hxp) false rfl rfl rfl hflt
-        hl.noFault hsw1 hsh1 hsl1 (fun n => by show n ∈ awaitingOf sl1 ↔ _; simp [hsa1 n]) ho1 hw1 hb1 hent1 rfl rfl ?_ (by rw [hvx])
+        hl.noFault hsw1 hsh1 hsl1 (fun n => by show n ∈ awaitingOf sl1 ↔ _; simp [hsa1 n]) hslive1
+        ho1 hw1 hb1 hent1 rfl rfl ?_ (by rw [hvx]) (by show d.tx = s.tx; rw [dtx]; rfl)
         (fun n => by rw [hvx]) (fun n hn => ?_) (fun _ => ?_) ?_
       · show d.gate = s.gate; rw [d3]; rfl
       · show d.journal n = _; rw [hvx] at hn; rw [d6 n hn]; rfl
@@ -350,8 +290,16 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
       (by rw [hb1]; exact hl.bound) hl1.retained L.next c
     obtain ⟨rfl, ho2, hw2, hb2, hent2⟩ := hok2 hroom1
     rw [parkFrame_fresh q1 L.next c (by rw [ho1, hvx, hl.next]; exact hnx1)] at hent2
-    obtain ⟨sl2, h2, hsw2, hsh2, hsl2, hsa2⟩ := go_live_spec hl1 hcap
-      { L with reservations := q2, slots := sl1, losses := lc, next := n1 } rfl
+    let parked_fuel : Std.U16 :=
+      core.num.U16.saturating_add (UScalar.cast .U16 L.route.descriptor.retry.retries) 1#u16
+    have hpfVal : parked_fuel.val = r.retries + 1 := by
+      have hcast := cast_u8_u16_val L.route.descriptor.retry.retries
+      have hbd := L.route.descriptor.retry.retries.hBounds
+      simp only [UScalarTy.numBits] at hbd
+      have h1 : (1#u16 : Std.U16).val = 1 := rfl
+      rw [u16_saturating_add_exact _ 1#u16 (by rw [hcast, h1]; omega), hcast, h1, hl.route.retries]
+    obtain ⟨sl2, h2, hsw2, hsh2, hsl2, hsa2, hslive2⟩ := go_live_spec hl1 hcap
+      { L with reservations := q2, slots := sl1, losses := lc, next := n1 } rfl .Parked parked_fuel
     have hown2 : ownersOf q2 = s.owners.erase x ++ [s.next] := by
       rw [ho2, hl.next]
       show (s.owners.erase x).erase s.next ++ _ = _
@@ -362,19 +310,23 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
     · have hcar := ForwardQueue_carrier_spec L.reservations hl.wf vi
       rw [he1] at hcar
       have h2' : routing.RouteLane.impl.go_live
-          { L with reservations := q2, slots := sl1, losses := lc, next := n1 } L.next =
+          { L with reservations := q2, slots := sl1, losses := lc, next := n1 } L.next .Parked parked_fuel =
         ok (true, { L with reservations := q2, slots := sl2, losses := lc, next := n1 }) := h2
-      simp [hcar, hve, hrm, h1, hrec, hpk2, h2', routing.ForwardRoute.impl.id]
+      simp [hcar, hve, hrm, h1, hrec, hpk2, h2', parked_fuel, lift,
+        routing.ForwardRoute.impl.id, routing.ForwardRoute.impl.retries]
     · rw [hpark]
-      refine lane_taken (L' := { L with reservations := q2, slots := sl2, losses := lc, next := n1 })
-        hl1 { t with stage := .parked } rfl rfl rfl hn1 hl.noFault hsw2 hsh2 hsl2 hsa2 ?_ hw2 hb2 ?_ ?_ ?_ ?_ rfl
-        ?_ (fun n => rfl)
-      · rw [hown2]
-        show _ = d.owners.erase s.next ++ [s.next]
+      have howners_eq : (enqueue d s.next t).owners = s.owners.erase x ++ [s.next] := by
+        show d.owners.erase s.next ++ [s.next] = _
         rw [d4, show u.owners = s.owners from rfl, List.erase_of_not_mem hnx1]
-      · show (d.owners.erase s.next ++ [s.next]).length ≤ _
-        rw [d4, show u.owners = s.owners from rfl, List.erase_of_not_mem hnx1, List.length_append,
-          List.length_singleton, hlen]
+      refine lane_taken (L' := { L with reservations := q2, slots := sl2, losses := lc, next := n1 })
+        hl1 { t with stage := .parked } ⟨L.next, .Parked, parked_fuel, 0#u32⟩
+        rfl rfl rfl hn1 hl.noFault hsw2 hsh2 hsl2 hsa2 hslive2
+        ⟨hl.next, rfl, by rw [hfuel, hpfVal], rfl⟩
+        ?_ hw2 hb2 ?_ ?_ ?_ ?_ rfl rfl ?_ (fun n => rfl)
+        (fun _ => by rw [howners_eq]; exact List.mem_append_right _ (List.mem_singleton.mpr rfl))
+        (fun i hi => by rw [howners_eq]; exact List.mem_append_left _ hi) hfaith
+      · rw [hown2, howners_eq]
+      · rw [howners_eq, List.length_append, List.length_singleton, hlen]
         have := hl.retained; omega
       · intro e' he'
         rw [show entriesOf ({ L with reservations := q2, slots := sl2, losses := lc, next := n1 } :
@@ -382,7 +334,7 @@ theorem evict_spec (hl : LaneMatches key L r s) (hcap : s.occupied.length < r.ca
           List.mem_singleton] at he'
         rcases he' with h | h
         · exact Or.inl (List.mem_filter.mp h).1
-        · right; subst h; exact ⟨hl.next, rfl, by show CarrierMatches key r t.frame c; rw [ht]; exact hc⟩
+        · right; subst h; exact ⟨hl.next, rfl, by show CarrierMatches r t.frame c; rw [ht]; exact hc⟩
       · show d.next = s.next + 1; rw [d1]; rfl
       · show d.occupied = s.next :: s.occupied; rw [d2]; rfl
       · intro n
@@ -410,11 +362,11 @@ def deferred (L : routing.RouteLane S R M E) (r : Route) (s : State) (cap : queu
 spec's next state. The outcome names the taken ordinal, the spec's refusal cause or transfer
 plan, and on a full route under `oldest` overflow the evicted head of `State.parked` with its
 `victimCause`. -/
-theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carrier.OpaqueCarrier)
-    (hc : CarrierMatches key r f c) (hk : key f.source = key r.source → f.source = r.source)
+theorem RouteLane_ingest_spec (hl : LaneMatches L r s) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hc : CarrierMatches r f c)
     (cap : queue.QueueCapacity) (wall : Option Std.U64) (rev : Reverse) :
     ∃ res L', routing.RouteLane.impl.ingest L c cap wall = ok (res, L') ∧ L'.route = L.route ∧
-      (L.next.val ≠ 2 ^ 64 - 1 → ∀ who, LaneMatches key L' r
+      (L.next.val ≠ 2 ^ 64 - 1 → ∀ who, LaneMatches L' r
         (receiveCore r s (.message f) (absCapacity cap) (wall.map (·.val)) who rev)) ∧
       (deferred L r s cap → res = .Deferred L.route.descriptor.id ∧ L' = L) ∧
       (¬ deferred L r s cap →
@@ -471,9 +423,9 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
     have hb := L.next.hBounds
     simp only [UScalarTy.numBits] at hb
     rw [hn1d, u64_saturating_add_exact L.next 1#u64 (by simp; omega), hl.next]; rfl
-  obtain ⟨adm, hadm, hadmr⟩ := ForwardRoute_admit_spec key L.route r hl.route f c hc hk
+  obtain ⟨adm, hadm, hadmr⟩ := ForwardRoute_admit_spec L.route r hl.route f c hc
     (if L.closure.isSome then .Closed else .Open) wall
-  rw [lane_gate_spec key L r s hl] at hadmr
+  rw [lane_gate_spec L r s hl] at hadmr
   have hgate : routing.RouteLane.impl.gate { L with next := n1 } =
       ok (if L.closure.isSome then .Closed else .Open) := lane_gate_eq _
   rcases adm with p | e
@@ -482,24 +434,40 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
     · rw [hrs] at hadmr; exact hadmr.elim
     rw [hrs] at hadmr
     have hadmr : PlacementMatches p (transfer r f) := hadmr
+    have hfaith : faithfulUnder r.semantics r f (transfer r f) = true :=
+      faithful_transfer r f (routeRefusal_none_metadata r s.gate.isSome (wall.map (·.val)) f hrs)
     have hspec : ∀ who, receiveCore r s (.message f) (absCapacity cap) (wall.map (·.val)) who rev =
         if absCapacity cap = .full then park r (hold (takeSlot s (some f)) s.next (freshTicket r f))
           s.next { freshTicket r f with fuel := r.retries + 1 } (wall.map (·.val)) rev
         else hold (takeSlot s (some f)) s.next (freshTicket r f) :=
       fun who => receiveCore_admits r s f _ _ who rev hleave' hcap hrs
+    let retries_u16 : Std.U16 := UScalar.cast .U16 L.route.descriptor.retry.retries
+    have hretVal : retries_u16.val = r.retries := by
+      rw [cast_u8_u16_val, hl.route.retries]
+    let parked_fuel : Std.U16 := core.num.U16.saturating_add retries_u16 1#u16
+    have hpfVal : parked_fuel.val = r.retries + 1 := by
+      have hbd := L.route.descriptor.retry.retries.hBounds
+      simp only [UScalarTy.numBits] at hbd
+      have h1 : (1#u16 : Std.U16).val = 1 := rfl
+      rw [u16_saturating_add_exact _ 1#u16 (by rw [hretVal, ← hl.route.retries, h1]; omega),
+        hretVal, h1]
     cases cap with
     | Leave => exact absurd rfl hleave
     | Available =>
-      obtain ⟨sl, h2, hsw, hsh, hsl, hsa⟩ := go_live_spec hl hcap { L with next := n1 } rfl
+      obtain ⟨sl, h2, hsw, hsh, hsl, hsa, hslive⟩ :=
+        go_live_spec hl hcap { L with next := n1 } rfl .Preparing retries_u16
       refine ⟨.Admitted L.route.descriptor.id L.next p, { L with next := n1, slots := sl }, ?_, rfl,
         fun _ who => ?_, fun h => absurd h hnd, fun _ => ⟨fun why h => (by rw [hrs] at h; cases h),
           fun _ => ⟨p, hadmr, fun _ => rfl, fun h => (by cases h), fun h => (by cases h),
             fun h => (by cases h)⟩⟩⟩
-      · simp [hnm, hocc, hnge, lift, hgate, hadm, h2]
+      · simp [hnm, hocc, hnge, lift, hgate, hadm, routing.ForwardRoute.impl.retries, retries_u16, h2]
       · rw [hspec who, ite_eq_right (by simp [absCapacity])]
-        exact lane_taken (L' := { L with next := n1, slots := sl }) hl (freshTicket r f) rfl rfl rfl
-          hn1 hl.noFault hsw hsh hsl hsa hl.owners hl.wf rfl hl.retained (fun e he => Or.inl he) rfl rfl rfl
+        exact lane_taken (L' := { L with next := n1, slots := sl }) hl (freshTicket r f)
+          ⟨L.next, .Preparing, retries_u16, 0#u32⟩ rfl rfl rfl hn1 hl.noFault
+          hsw hsh hsl hsa hslive ⟨hl.next, rfl, hretVal.symm, rfl⟩
+          hl.owners hl.wf rfl hl.retained (fun e he => Or.inl he) rfl rfl rfl rfl
           (fun n => by simp [hold, takeSlot]) (fun n => rfl)
+          (fun h => by cases h) (fun _ hi => hi) hfaith
     | Full =>
       obtain ⟨res1, q1, hpark, hok, herr⟩ :=
         ForwardQueue_park_spec L.reservations hl.wf r s hl.owners hl.bound hl.retained L.next c
@@ -511,17 +479,18 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
             have := hl.route.overflow; rw [hov] at this
             cases h : L.route.descriptor.queue.overflow <;> simp [h, absOverflow] at this ⊢
           obtain ⟨res, L', hev, hr, hn, hm, hnone, hsome⟩ := evict_spec hl hcap n1 hn1 f c hc hroom
-            hov p wall rev (freshTicket r f) { freshTicket r f with fuel := r.retries + 1 } rfl
+            hov p wall rev (freshTicket r f) { freshTicket r f with fuel := r.retries + 1 } rfl rfl hfaith
           refine ⟨res, L', ?_, hr, fun _ who => ?_, fun h => absurd h hnd, fun _ =>
             ⟨fun why h => (by rw [hrs] at h; cases h), fun _ => ⟨p, hadmr, fun h => (by cases h),
               fun _ h => (by cases h), fun _ _ h => ?_, fun _ _ _ => hsome⟩⟩⟩
-          · simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, hpark, hovr] using hev
+          · simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, routing.ForwardRoute.impl.retries,
+              hpark, hovr] using hev
           · rw [hspec who, ite_eq_left (show absCapacity .Full = .full from rfl)]; exact hm
           · rcases h with h | h
             · exact absurd hov h
             · exact (hnone h).1
         · obtain ⟨L', href, hr, hn, _, hm⟩ := refuse_spec hl hcap n1 hn1 .Full rfl
-            (hold (takeSlot s (some f)) s.next (freshTicket r f)) rfl rfl rfl rfl
+            (hold (takeSlot s (some f)) s.next (freshTicket r f)) rfl rfl rfl rfl rfl
             (fun n hn => by simp [hold, takeSlot, hn]) rfl (some f) .worker rev
           refine ⟨_, L', ?_, hr, fun _ who => ?_, fun h => absurd h hnd, fun _ =>
             ⟨fun why h => (by rw [hrs] at h; cases h), fun _ => ⟨p, hadmr, fun h => (by cases h),
@@ -529,16 +498,16 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
           · have := hl.route.overflow
             cases h : L.route.descriptor.queue.overflow with
             | Oldest => rw [h] at this; exact absurd this.symm hov
-            | Newest => simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, hpark, h] using href
-            | Atomic => simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, hpark, h] using href
+            | Newest => simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, routing.ForwardRoute.impl.retries, hpark, h] using href
+            | Atomic => simpa [hnm, hocc, hnge, lift, ← hn1d, hgate, hadm, routing.ForwardRoute.impl.retries, hpark, h] using href
           · rw [hspec who, ite_eq_left (show absCapacity .Full = .full from rfl), park_refuses_full r _ s.next _ _ rev
               ((hasRoom_owners r s (hold (takeSlot s (some f)) s.next (freshTicket r f)) s.next rfl).trans hroom)
               (Or.inl hov)]
             exact hm
       · obtain ⟨rfl, howners, hwf1, hb1, hent1⟩ := hok hroom
         rw [parkFrame_fresh L.reservations L.next c (by rw [hl.owners, hl.next]; exact f4)] at hent1
-        obtain ⟨sl, h2, hsw, hsh, hsl, hsa⟩ := go_live_spec hl hcap
-          { L with reservations := q1, next := n1 } rfl
+        obtain ⟨sl, h2, hsw, hsh, hsl, hsa, hslive⟩ := go_live_spec hl hcap
+          { L with reservations := q1, next := n1 } rfl .Parked parked_fuel
         rw [List.erase_of_not_mem f4] at howners
         have hslots : s.owners.length < r.slots := by simpa [hasRoom, f4] using hroom
         refine ⟨.Parked L.route.descriptor.id L.next p,
@@ -546,15 +515,21 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
           fun h => absurd h hnd, fun _ => ⟨fun why h => (by rw [hrs] at h; cases h), fun _ => ⟨p, hadmr,
             fun h => (by cases h), fun _ _ => rfl, fun _ h => (by cases h),
             fun _ h => (by cases h)⟩⟩⟩
-        · simp [hnm, hocc, hnge, lift, hgate, hadm, hpark, h2]
+        · simp [hnm, hocc, hnge, lift, hgate, hadm, routing.ForwardRoute.impl.retries,
+            retries_u16, parked_fuel, hpark, h2]
         · have hur : hasRoom r (hold (takeSlot s (some f)) s.next (freshTicket r f)) s.next = true :=
             (hasRoom_owners r s (hold (takeSlot s (some f)) s.next (freshTicket r f)) s.next rfl).trans hroom
           have herase : s.owners.erase s.next = s.owners := List.erase_of_not_mem f4
           rw [hspec who, ite_eq_left (show absCapacity .Full = .full from rfl), park, ite_eq_left hur]
           refine lane_taken (L' := { L with reservations := q1, next := n1, slots := sl }) hl
-            { freshTicket r f with fuel := r.retries + 1, stage := .parked } rfl rfl rfl
-            hn1 hl.noFault hsw hsh hsl hsa ?_ hwf1 hb1 ?_ ?_ rfl rfl rfl
+            { freshTicket r f with fuel := r.retries + 1, stage := .parked }
+            ⟨L.next, .Parked, parked_fuel, 0#u32⟩ rfl rfl rfl
+            hn1 hl.noFault hsw hsh hsl hsa hslive ⟨hl.next, rfl, hpfVal.symm, rfl⟩
+            ?_ hwf1 hb1 ?_ ?_ rfl rfl rfl rfl
             (fun n => by by_cases h : n = s.next <;> simp [enqueue, hold, takeSlot, h]) (fun n => rfl)
+            (fun _ => by show s.next ∈ s.owners.erase s.next ++ [s.next]; simp)
+            (fun i hi => by show i ∈ s.owners.erase s.next ++ [s.next]; rw [herase]; exact List.mem_append_left _ hi)
+            hfaith
           · rw [howners]; show _ = s.owners.erase s.next ++ [s.next]; rw [herase]
           · show (s.owners.erase s.next ++ [s.next]).length ≤ _
             rw [herase, List.length_append, List.length_singleton]; omega
@@ -574,8 +549,8 @@ theorem RouteLane_ingest_spec (hl : LaneMatches key L r s) (f : Frame) (c : carr
     obtain ⟨L', href, hr, hn, hrec, hm⟩ : ∃ L', routing.RouteLane.impl.refuse { L with next := n1 } L.next e =
         ok (.Refused L.route.descriptor.id L.next e, L') ∧ L'.route = L.route ∧ L'.next = n1 ∧
         (∃ b, forwarding.LossCounters.impl.record L.losses e = ok (b, L'.losses)) ∧
-        ∀ who, LaneMatches key L' r (account r (takeSlot s (some f)) s.next (some f) (absCause e) who rev) := by
-      have hh := fun who => refuse_spec hl hcap n1 hn1 e hdomE (takeSlot s (some f)) rfl rfl rfl rfl
+        ∀ who, LaneMatches L' r (account r (takeSlot s (some f)) s.next (some f) (absCause e) who rev) := by
+      have hh := fun who => refuse_spec hl hcap n1 hn1 e hdomE (takeSlot s (some f)) rfl rfl rfl rfl rfl
         (fun n _ => rfl) rfl (some f) who rev
       obtain ⟨L', h1, h2, h3, h4, _⟩ := hh .worker
       refine ⟨L', h1, h2, h3, h4, fun who => ?_⟩

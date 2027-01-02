@@ -8,16 +8,22 @@ use core::error::Error;
 use core::fmt::{Debug, Display};
 use core::hash::Hash;
 use core::mem::size_of;
-use up_core::{RefusalCode, UCode, UUID};
+use up_core::profiles::CompactBus;
+use up_core::{
+    CommitExposure, EncodingId, LeaseEvidence, LoanAccessClass, RefusalCode, TopicAddress,
+    UAttributesRef, UCode, UStatusCode, UUri, UUID,
+};
 use up_streamer_core::{
-    AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
-    CoverageChange, EgressDecoding, EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt,
-    ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, LoanAccess,
-    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier,
-    OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
-    ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
-    RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
-    SettlementState, UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    AttemptKey, CarrierBody, CarrierLeg, CarrierPlacement, CoverageChange, DrainError,
+    DrainSummary, DriverError, EncodingFilter, FailedSubmit, ForwardAttempt, ForwardDisposition,
+    ForwardDriver, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, ForwardStep,
+    ForwardingBinding, LeaseOp, LoanAccess, LossCounters, MetadataEvidence, MetadataSource,
+    NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity,
+    QueueError, QueuePolicy, ReleaseFailure, ReservationError, RetryCodes, RetryPolicy,
+    ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError, RouteDescriptor,
+    RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, StepFault, StepOutcome,
+    SubmitFinish, SubmitStart, UStreamerKernel, ValidatedStreamerConfig, WatchdogError,
+    WorkerWatchdog,
 };
 
 /// Fails to compile unless each type meets every listed bound.
@@ -60,65 +66,91 @@ macro_rules! assert_small_copy {
 
 type Config = ValidatedStreamerConfig<2, 8, 4, 2, 2>;
 type Kernel = UStreamerKernel<2, 8, 4, 2, 2>;
+type SampleDriver<'a> = ForwardDriver<'a, CompactBus<2, 64>, CompactBus<2, 64>, 2, 8, 4, 2, 2>;
 
 // Every public type.
 assert_impl!(
-    AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
-    CoverageChange, EgressDecoding, EncodingFilter<2>, EnvelopeCheck, FailedSubmit, ForwardAttempt,
-    ForwardDisposition, ForwardError, ForwardQueue<4>, ForwardReport, ForwardRoute<2, 2>,
-    LoanAccess, LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity,
-    OpaqueCarrier,
-    OverflowStrategy, PayloadPolicy<2>, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
-    ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
-    RouteConfigError, RouteDescriptor<2, 2>, RouteError, RouteGate, RouteLimits, RoutePath,
-    SettlementState, Kernel, Config, WatchdogError, WorkerWatchdog<2>
+    AttemptKey, CarrierBody, CarrierLeg, CarrierPlacement, CoverageChange, DrainError,
+    DrainSummary, DriverError, EncodingFilter<2>, FailedSubmit, ForwardAttempt, ForwardDisposition,
+    ForwardError, ForwardQueue<4>, ForwardReport, ForwardRoute<2, 2>, ForwardStep,
+    ForwardingBinding, LeaseOp, LoanAccess, LossCounters, MetadataEvidence, MetadataSource,
+    NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy<2>, ProtectionClaim,
+    QueueCapacity, QueueError, QueuePolicy, ReleaseFailure, ReservationError, RetryCodes,
+    RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
+    RouteDescriptor<2, 2>, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
+    StepFault, StepOutcome, SubmitFinish, SubmitStart, Kernel, Config, WatchdogError,
+    WorkerWatchdog<2>
     => Send + Sync + Debug + PartialEq + Eq
 );
+assert_impl!(SampleDriver<'_> => Send + Sync + Debug);
 assert_impl!(AttemptKey => Hash + Ord);
 assert_impl!(
-    ForwardError, QueueError, ReservationError, RouteConfigError, RouteError, WatchdogError
+    DrainError, DriverError, ForwardError, QueueError, ReleaseFailure, ReservationError,
+    RouteConfigError, RouteError, StepFault, WatchdogError
     => Display + Error + Hash + Send + Sync + 'static
 );
+assert_impl!(LeaseOp, StepOutcome => Hash);
 assert_impl!(
-    EncodingFilter<2>, PayloadPolicy<2>, RouteDescriptor<2, 2>, ForwardRoute<2, 2> => Clone
+    EncodingFilter<2>, OpaqueCarrier, PayloadPolicy<2>, RouteDescriptor<2, 2>, ForwardRoute<2, 2>
+    => Clone
 );
-assert_impl!(Config, LossCounters, RetryCodes => Default);
+assert_impl!(Config, DrainSummary, LossCounters, RetryCodes => Default);
 
 // Values and small enums.
 assert_small_copy!(
-    AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence,
-    CoverageChange, EgressDecoding, EnvelopeCheck, FailedSubmit, ForwardAttempt,
-    ForwardDisposition, ForwardError, ForwardReport, LoanAccess, MetadataEvidence, MetadataReuse,
-    MetadataSource, NativeIdentity, OverflowStrategy, ProtectionClaim, QueueCapacity, QueueError,
-    QueuePolicy,
-    ReservationError, RetryCodes, RetryPolicy, RouteAdmission, RouteClosure, RouteConfigError,
-    RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, WatchdogError
+    AttemptKey, CarrierBody, CarrierLeg, CarrierPlacement, CoverageChange, DrainSummary,
+    DriverError, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError, ForwardReport,
+    ForwardStep, ForwardingBinding, LeaseOp, LoanAccess, MetadataEvidence, MetadataSource,
+    NativeIdentity, OverflowStrategy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
+    ReleaseFailure, ReservationError, RetryCodes, RetryPolicy, RouteAdmission, RouteClosure,
+    RouteConfigError, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState, StepFault,
+    StepOutcome, SubmitFinish, SubmitStart, WatchdogError
     => 64
 );
-// The one intentional exception to the 64-byte default: an immutable frame
-// description with no identity, which the retention queue stores by value.
-assert_small_copy!(OpaqueCarrier => 88);
+assert_small_copy!(DrainError => 128);
+
+// `OpaqueCarrier` owns a concrete `UUri` (`140 B`), so it is `Clone` and not `Copy`.
+assert_not_impl!(OpaqueCarrier => Copy);
 
 // State machines: a copy could settle, release or grant the same thing twice.
 assert_not_impl!(
-    Kernel, Config, ForwardQueue<4>, LossCounters, ReverseReservation, WorkerWatchdog<2> => Copy
+    Kernel, Config, ForwardQueue<4>, LossCounters, ReverseReservation, WorkerWatchdog<2>,
+    SampleDriver<'_>
+    => Copy
 );
 assert_not_impl!(
-    Kernel, Config, ForwardQueue<4>, LossCounters, ReverseReservation, WorkerWatchdog<2> => Clone
+    Kernel, Config, ForwardQueue<4>, LossCounters, ReverseReservation, WorkerWatchdog<2>,
+    SampleDriver<'_>
+    => Clone
 );
 // Containers sized by the caller are never copied by an assignment.
 assert_not_impl!(
     EncodingFilter<2>, PayloadPolicy<2>, RouteDescriptor<2, 2>, ForwardRoute<2, 2> => Copy
 );
 
-// Release identity: settling, discarding and releasing all name an ordinal.
+// Release and submit custody: every transition names an ordinal.
 const _: fn(&mut Kernel, u32, u64) -> Result<(), RouteError> = Kernel::release;
 const _: fn(&mut Kernel, u32, u64) -> Result<(), RouteError> = Kernel::forwarded;
 const _: fn(&mut Kernel, u32, u64, ForwardError) -> Result<(), RouteError> = Kernel::discard;
+type StartSubmitFn =
+    fn(&mut Kernel, u32, u64, &OpaqueCarrier, Option<u64>) -> Result<SubmitStart, RouteError>;
+type FinishSubmitFn = fn(
+    &mut Kernel,
+    u32,
+    u64,
+    &OpaqueCarrier,
+    ForwardReport,
+    Option<u64>,
+) -> Result<SubmitFinish, RouteError>;
+const _: StartSubmitFn = Kernel::start_submit;
+const _: FinishSubmitFn = Kernel::finish_submit;
 const _: fn(&mut ReverseReservation, u64) -> Result<(), ReservationError> =
     ReverseReservation::release;
 // Views borrow the container instead of copying out of it.
 const _: for<'a> fn(&'a Kernel, u32) -> Result<&'a LossCounters, RouteError> = Kernel::losses;
+const _: for<'a> fn(&'a Kernel, u32) -> Option<&'a ForwardRoute<2, 2>> = Kernel::route;
+const _: for<'a> fn(&'a Kernel, u32, u64) -> Result<Option<&'a OpaqueCarrier>, RouteError> =
+    Kernel::parked_carrier;
 const _: for<'a> fn(&'a ForwardQueue<4>, u64) -> Option<&'a OpaqueCarrier> = ForwardQueue::carrier;
 // Latch observers.
 const _: fn(&Kernel) -> bool = Kernel::unreserved_has_overflowed;
@@ -128,31 +160,76 @@ const _: fn(&OpaqueCarrier, Option<u64>) -> Result<(), ForwardError> = OpaqueCar
 const _: fn(&ForwardRoute<2, 2>, &OpaqueCarrier) -> Result<(), ForwardError> =
     ForwardRoute::check_limits;
 
-fn carrier(source: u64, body: CarrierBody) -> Result<OpaqueCarrier, ForwardError> {
-    let header = CarrierHeader {
-        source,
-        id: UUID::from_words(1000 << 16 | 0x7000, 1 << 63),
-        ttl_ms: 0,
-        envelope: EnvelopeCheck::Valid,
-        fields: 5,
-        token_length: 0,
-    };
-    let evidence = MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Unclaimed,
-        layout: 0,
-    };
-    OpaqueCarrier::new(header, body, evidence)
+fn topic(service: u16) -> UUri {
+    UUri::local(service, 1, 1, 0x8001).expect("concrete topic")
 }
 
-fn route(id: u32, source: u64, retention: usize, capacity: usize) -> RouteDescriptor<2, 2> {
+fn carrier(service: u16, body: CarrierBody) -> Result<OpaqueCarrier, ForwardError> {
+    let source = topic(service);
+    let mut attrs = UAttributesRef::publish(
+        UUID::from_words(1000 << 16 | 0x7000, 1 << 63),
+        TopicAddress::new(&source).expect("topic"),
+    )
+    .expect("valid id");
+    let (payload_len, native_repr, lease) = match body {
+        CarrierBody::Absent => (
+            None,
+            None,
+            LeaseEvidence {
+                payload_base: 0,
+                payload_align: 64,
+                extent: 0,
+                initialized_len: 0,
+                generation: 0,
+                access_class: LoanAccessClass::Held,
+            },
+        ),
+        CarrierBody::Serialized { encoding, length } => {
+            attrs.encoding = Some(EncodingId(encoding));
+            let len = u32::try_from(length).expect("u32");
+            (
+                Some(len),
+                None,
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: len,
+                    initialized_len: len,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+        CarrierBody::Loaned {
+            representation,
+            extent,
+            initialized,
+        } => {
+            let ext = u32::try_from(extent).expect("u32");
+            let init = u32::try_from(initialized).expect("u32");
+            (
+                Some(ext),
+                Some(representation),
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: init.max(ext),
+                    initialized_len: init,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+    };
+    let evidence =
+        MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Unclaimed);
+    OpaqueCarrier::from_ingress(&attrs, &source, payload_len, native_repr, lease, evidence)
+}
+
+fn route(id: u32, service: u16, retention: usize, capacity: usize) -> RouteDescriptor<2, 2> {
     RouteDescriptor {
         id,
-        source,
+        source: topic(service),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
@@ -208,14 +285,27 @@ fn kernel() -> Result<Kernel, Box<dyn Error>> {
 fn refused_transitions_change_nothing() -> Result<(), Box<dyn Error>> {
     let untouched = kernel()?;
     let mut k = kernel()?;
+    let frame = carrier(10, CarrierBody::Absent)?;
     assert_eq!(k, untouched);
     // Only ordinal 1 awaits release: 0 is live, 2 was forwarded, 3 never taken.
     for ordinal in [0, 2, 3, u64::MAX] {
         assert_eq!(k.release(1, ordinal), Err(RouteError::NotAwaitingRelease));
     }
-    // Only ordinal 0 is live.
+    // Only ordinal 0 is live, and it is parked (not invoked).
+    assert_eq!(
+        k.finish_submit(1, 0, &frame, ForwardReport::Success, None),
+        Err(RouteError::NotInvoked)
+    );
     for ordinal in [1, 2, 3, u64::MAX] {
         assert_eq!(k.forwarded(1, ordinal), Err(RouteError::NotLive));
+        assert_eq!(
+            k.start_submit(1, ordinal, &frame, None),
+            Err(RouteError::NotLive)
+        );
+        assert_eq!(
+            k.finish_submit(1, ordinal, &frame, ForwardReport::Success, None),
+            Err(RouteError::NotLive)
+        );
         let discarded = k.discard(1, ordinal, ForwardError::Expired);
         assert_eq!(discarded, Err(RouteError::NotLive));
     }
@@ -223,6 +313,14 @@ fn refused_transitions_change_nothing() -> Result<(), Box<dyn Error>> {
     assert_eq!(k.release(2, 1), Err(RouteError::NotAwaitingRelease));
     assert_eq!(k.release(3, 1), Err(RouteError::UnknownRoute));
     assert_eq!(k.forwarded(3, 0), Err(RouteError::UnknownRoute));
+    assert_eq!(
+        k.start_submit(3, 0, &frame, None),
+        Err(RouteError::UnknownRoute)
+    );
+    assert_eq!(
+        k.finish_submit(3, 0, &frame, ForwardReport::Success, None),
+        Err(RouteError::UnknownRoute)
+    );
     assert_eq!(
         k.discard(1, 0, ForwardError::EncodingDenied { filter: 7 }),
         Err(RouteError::ForeignCause)
@@ -252,11 +350,14 @@ fn refused_routes_change_nothing() -> Result<(), Box<dyn Error>> {
     };
     let untouched = deploy()?;
     let mut config = deploy()?;
+    let mut wildcard_route = route(2, 20, 4, 8);
+    wildcard_route.source = UUri::any();
     for (descriptor, error) in [
         (
             route(2, 20, 4, 3),
             RouteConfigError::RetentionExceedsCapacity,
         ),
+        (wildcard_route, RouteConfigError::InvalidSource),
         (
             route(2, 20, 5, 8),
             RouteConfigError::RetentionExceedsStorage,
@@ -334,6 +435,7 @@ fn errors_display_distinct_text() {
     assert_text(&[
         RouteConfigError::RetentionExceedsCapacity,
         RouteConfigError::SparseMonitors,
+        RouteConfigError::InvalidSource,
         RouteConfigError::RetentionExceedsStorage,
         RouteConfigError::CapacityExceedsStorage,
         RouteConfigError::DuplicateId,
@@ -346,6 +448,79 @@ fn errors_display_distinct_text() {
         RouteError::NotLive,
         RouteError::NotAwaitingRelease,
         RouteError::ForeignCause,
+        RouteError::AlreadyInvoked,
+        RouteError::NotInvoked,
+    ]);
+    assert_text(&[
+        StepFault::IngressPoll(UStatusCode::UNAVAILABLE),
+        StepFault::IngressInspect(UStatusCode::FAILED_PRECONDITION),
+        StepFault::Kernel(RouteError::UnknownRoute),
+        StepFault::RouteMismatch {
+            expected: 1,
+            actual: 2,
+        },
+        StepFault::UnexpectedKernelState,
+        StepFault::EgressAbort {
+            route: 1,
+            ordinal: 0,
+            attempts: 1,
+            status: UStatusCode::INTERNAL,
+            exposure: CommitExposure::NotExposed,
+        },
+        StepFault::ForeignToken {
+            op: LeaseOp::EgressCommit,
+            status: UStatusCode::FAILED_PRECONDITION,
+            exposure: CommitExposure::NotExposed,
+        },
+    ]);
+    assert_text(&[
+        ReleaseFailure {
+            status: UStatusCode::INTERNAL,
+            exposure: CommitExposure::NotExposed,
+            returned_foreign_token: false,
+        },
+        ReleaseFailure {
+            status: UStatusCode::FAILED_PRECONDITION,
+            exposure: CommitExposure::NotExposed,
+            returned_foreign_token: true,
+        },
+    ]);
+    assert_text(&[
+        DriverError::Step(StepFault::IngressPoll(UStatusCode::UNAVAILABLE)),
+        DriverError::Step(StepFault::IngressInspect(UStatusCode::FAILED_PRECONDITION)),
+        DriverError::Step(StepFault::Kernel(RouteError::UnknownRoute)),
+        DriverError::IngressRelease {
+            step: Ok(StepOutcome::Unreserved),
+            release: ReleaseFailure {
+                status: UStatusCode::INTERNAL,
+                exposure: CommitExposure::NotExposed,
+                returned_foreign_token: false,
+            },
+        },
+        DriverError::IngressRelease {
+            step: Ok(StepOutcome::DeferredLost { route: 1 }),
+            release: ReleaseFailure {
+                status: UStatusCode::INTERNAL,
+                exposure: CommitExposure::NotExposed,
+                returned_foreign_token: false,
+            },
+        },
+    ]);
+    assert_text(&[
+        DrainError {
+            summary: DrainSummary::default(),
+            error: DriverError::Step(StepFault::IngressPoll(UStatusCode::UNAVAILABLE)),
+        },
+        DrainError {
+            summary: DrainSummary {
+                processed: 1,
+                forwarded: 1,
+                uncertain_commits: 0,
+                deferred_lost: 0,
+                not_forwarded: 0,
+            },
+            error: DriverError::Step(StepFault::IngressPoll(UStatusCode::UNAVAILABLE)),
+        },
     ]);
     assert_text(&[QueueError::Full, QueueError::NotRetained]);
     assert_text(&[ReservationError::Occupied, ReservationError::NotOwner]);

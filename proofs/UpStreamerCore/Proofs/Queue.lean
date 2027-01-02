@@ -174,9 +174,9 @@ theorem heldBy_cases {R : Std.Usize} (q : queue.ForwardQueue R) (i : Std.U64) :
   · exact Or.inl ⟨e, List.mem_of_find?_eq_some h, by simpa using List.find?_some h, h⟩
 
 /-- Every held description matches the frame on its pending spec ticket. -/
-def PendingCarriers (key : Uri → Std.U64) (r : Route) (q : queue.ForwardQueue R)
+def PendingCarriers (r : Route) (q : queue.ForwardQueue R)
     (s : State) : Prop :=
-  ∀ e ∈ entriesOf q, ∃ t, s.pending e.ordinal.val = some t ∧ CarrierMatches key r t.frame e.frame
+  ∀ e ∈ entriesOf q, ∃ t, s.pending e.ordinal.val = some t ∧ CarrierMatches r t.frame e.frame
 
 /-- Only fresh owners receive the argument. Retry keeps the whole stored carrier. -/
 def parkFrame (q : queue.ForwardQueue R) (i : Std.U64) (c : carrier.OpaqueCarrier) :=
@@ -356,11 +356,30 @@ theorem ForwardQueue_oldest_parked_spec (q : queue.ForwardQueue R) (hw : QueueWf
 
 /-! ## Closing a gap -/
 
-theorem entry_at_eq (a : Array (Option queue.QueueEntry) R) (i : Std.Usize) :
-    queue.entry_at a i = ok (a.val[i.val]?.join) := by
-  unfold queue.entry_at
-  simp only [lift, bind_ok, slice_get]
-  rcases a.val[i.val]? with _ | _ | e <;> rfl
+theorem list_set_opt_none {α : Type} : ∀ (l : List α) (i : Nat),
+    l.set_opt i none = l
+  | [], _ => rfl
+  | _ :: _, 0 => rfl
+  | _ :: tl, i + 1 => by
+    simp only [List.set_opt, Nat.add_eq_zero_iff, one_ne_zero, and_false, ↓reduceIte,
+      Nat.add_sub_cancel]
+    rw [list_set_opt_none tl i]
+
+theorem take_entry_eq (a : Array (Option queue.QueueEntry) R) (i : Std.Usize) :
+    queue.take_entry a i =
+      ok (a.val[i.val]?.join, if i.val < R.val then aset a i.val none else a) := by
+  unfold queue.take_entry
+  by_cases hi : i.val < R.val
+  · have hlen : i.val < a.val.length := by simpa using hi
+    obtain ⟨back, hg, hb⟩ := slice_get_mut a i hlen
+    simp [lift, Array.to_slice_mut, hg, core.option.Option.take, hb, hi]
+  · have hge : a.val.length ≤ i.val := by simp; omega
+    have hnone : a.val[i.val]? = none := List.getElem?_eq_none hge
+    have hback : Array.from_slice a (a.to_slice.set_opt i none) = a := by
+      apply (Array.eq_iff _ _).mpr
+      simp [Array.from_slice, Slice.set_opt, list_set_opt_none]
+    simp [lift, Array.to_slice_mut, core.slice.Slice.get_mut, core.slice.index.Usize.get_mut,
+      Slice.getElem?_Usize_eq, hi, hback]
 
 theorem put_entry_eq (a : Array (Option queue.QueueEntry) R) (i : Std.Usize) (h : i.val < R.val)
     (v : Option queue.QueueEntry) : queue.put_entry a i v = ok (aset a i.val v) := by
@@ -368,7 +387,8 @@ theorem put_entry_eq (a : Array (Option queue.QueueEntry) R) (i : Std.Usize) (h 
   obtain ⟨back, hg, hb⟩ := slice_get_mut a i (by simpa using h)
   simp [lift, Array.to_slice_mut, hg, hb]
 
-/-- `close_gap` moves every cell after the gap one position forward and empties the last. -/
+/-- `close_gap` moves every cell after the gap one position forward and empties the last. It never
+reads cell `g` itself, so it agrees whether or not cell `g` was already cleared. -/
 theorem close_gap_cells (q : queue.ForwardQueue R) (g : Std.Usize) :
     ∃ q', queue.ForwardQueue.impl.close_gap q g = ok q' ∧ q'.bound = q.bound ∧
       q'.held.val = q.held.val - 1 ∧
@@ -380,56 +400,67 @@ theorem close_gap_cells (q : queue.ForwardQueue R) (g : Std.Usize) :
         some (if j < g.val then (q.entries.val[j]?).join else (q.entries.val[j + 1]?).join) := by
     refine loop_inv (n := R) (fun q1 i => queue.ForwardQueue.impl.close_gap_loop q1 i)
       (fun i q1 => q1.bound = q.bound ∧ q1.held = q.held ∧ g.val ≤ i ∧ ∀ j < R.val,
-        q1.entries.val[j]? = some (if j < g.val ∨ i ≤ j then (q.entries.val[j]?).join
-          else (q.entries.val[j + 1]?).join)) _ ?_ ?_ _ q g rfl ?_
+        (j < g.val → q1.entries.val[j]? = some (q.entries.val[j]?.join)) ∧
+        (g.val ≤ j → j < i → q1.entries.val[j]? = some (q.entries.val[j + 1]?.join)) ∧
+        (i < j → q1.entries.val[j]? = some (q.entries.val[j]?.join))) _ ?_ ?_ _ q g rfl ?_
     · rintro q1 i hi ⟨hb, hh, hge, hc⟩
       have hi' : i < R := by scalar_tac
       have hs := saturating_succ hi
-      refine ⟨{ q1 with entries := aset q1.entries i.val (q1.entries.val[i.val + 1]?.join) }, ?_,
-        hb, hh, by omega, fun j hj => ?_⟩
+      let next := core.num.Usize.saturating_add i 1#usize
+      let a0 := if next.val < R.val then aset q1.entries next.val none else q1.entries
+      let moved := q1.entries.val[next.val]?.join
+      refine ⟨{ q1 with entries := aset a0 i.val moved }, ?_, hb, hh, by omega, fun j hj => ?_⟩
       · have hbody : queue.ForwardQueue.impl.close_gap_loop.body q1 i = ok (.cont
-            ({ q1 with entries := aset q1.entries i.val (q1.entries.val[i.val + 1]?.join) },
-              core.num.Usize.saturating_add i 1#usize)) := by
+            ({ q1 with entries := aset a0 i.val moved }, next)) := by
           simp only [queue.ForwardQueue.impl.close_gap_loop.body, hi', ite_true, lift, bind_ok,
-            entry_at_eq, put_entry_eq _ _ hi, hs]
+            take_entry_eq, put_entry_eq _ _ hi]
+          rfl
         unfold queue.ForwardQueue.impl.close_gap_loop
         conv_lhs => rw [loop.eq_1]
         simp only [hbody, bind_ok]
-      · simp only [aset_val, List.getElem?_set, hlen]
-        by_cases hij : i.val = j
-        · subst hij
-          simp only [ite_true, hi]
-          have : ¬ (i.val < g.val ∨ i.val + 1 ≤ i.val) := by omega
-          rw [ite_eq_right this]
+        rfl
+      · have hmoved : moved = q.entries.val[i.val + 1]?.join := by
+          show q1.entries.val[next.val]?.join = _
+          rw [hs]
           by_cases hn : i.val + 1 < R.val
-          · rw [hc _ hn]
-            have : i.val + 1 < g.val ∨ i.val ≤ i.val + 1 := by omega
-            rw [ite_eq_left this]; rfl
-          · rw [List.getElem?_eq_none (by rw [hlen]; omega), List.getElem?_eq_none (by rw [hlen]; omega)]
-        · simp only [hij, ite_false]
-          rw [hc j hj]
-          congr 1
-          by_cases h1 : j < g.val ∨ i.val ≤ j
-          · have : j < g.val ∨ i.val + 1 ≤ j := by omega
-            rw [ite_eq_left h1, ite_eq_left this]
-          · have : ¬ (j < g.val ∨ i.val + 1 ≤ j) := by omega
-            rw [ite_eq_right h1, ite_eq_right this]
+          · rw [(hc (i.val + 1) hn).2.2 (by omega)]; rfl
+          · rw [List.getElem?_eq_none (by rw [hlen]; omega),
+                List.getElem?_eq_none (by rw [hlen]; omega)]
+        have ha0 : ∀ k, k ≠ i.val + 1 → a0.val[k]? = q1.entries.val[k]? := by
+          intro k hne
+          show (if next.val < R.val then aset q1.entries next.val none else q1.entries).val[k]? = _
+          split
+          · have hne' : next.val ≠ k := by rw [hs]; exact fun e => hne e.symm
+            simp [aset_val, hne']
+          · rfl
+        refine ⟨fun h1 => ?_, fun h1 h2 => ?_, fun h1 => ?_⟩
+        · have hne1 : i.val ≠ j := by omega
+          have hne2 : j ≠ i.val + 1 := by omega
+          simp only [aset_val, List.getElem?_set, hne1, ite_false]
+          rw [ha0 j hne2, (hc j hj).1 h1]
+        · by_cases hij : i.val = j
+          · subst hij
+            simp only [aset_val, List.getElem?_set, ite_true, hlen, hi, hmoved]
+          · have hne2 : j ≠ i.val + 1 := by omega
+            simp only [aset_val, List.getElem?_set, hij, ite_false]
+            rw [ha0 j hne2, (hc j hj).2.1 h1 (by omega)]
+        · have hne1 : i.val ≠ j := by omega
+          have hne2 : j ≠ i.val + 1 := by omega
+          simp only [aset_val, List.getElem?_set, hne1, ite_false]
+          rw [ha0 j hne2, (hc j hj).2.2 (by omega)]
     · rintro q1 i hi ⟨hb, hh, _, hc⟩
       have hi' : ¬ i < R := by scalar_tac
       refine ⟨q1, ?_, hb, hh, fun j hj => ?_⟩
       · unfold queue.ForwardQueue.impl.close_gap_loop
         rw [loop.eq_1]
         simp [queue.ForwardQueue.impl.close_gap_loop.body, hi']
-      · rw [hc j hj]
-        congr 1
-        by_cases h1 : j < g.val
-        · simp [h1]
-        · have : ¬ (j < g.val ∨ i.val ≤ j) := by omega
-          rw [ite_eq_right this, ite_eq_right h1]
-    · refine ⟨rfl, rfl, le_refl _, fun j hj => ?_⟩
-      have : j < g.val ∨ g.val ≤ j := by omega
-      rw [ite_eq_left this, List.getElem?_eq_getElem (by rw [hlen]; exact hj)]
-      rfl
+      · by_cases h1 : j < g.val
+        · simp only [h1, ite_true]; exact (hc j hj).1 h1
+        · simp only [h1, ite_false]; exact (hc j hj).2.1 (by omega) (by omega)
+    · refine ⟨rfl, rfl, le_refl _, fun j hj => ⟨?_, ?_, ?_⟩⟩
+      · intro _; rw [List.getElem?_eq_getElem (by rw [hlen]; exact hj)]; rfl
+      · intro h1 h2; omega
+      · intro _; rw [List.getElem?_eq_getElem (by rw [hlen]; exact hj)]; rfl
   refine ⟨{ q1 with held := core.num.Usize.saturating_sub q1.held 1#usize },
     by simp [queue.ForwardQueue.impl.close_gap, h1, lift], hb, ?_, hc⟩
   show (core.num.Usize.saturating_sub q1.held 1#usize).val = _
@@ -575,24 +606,63 @@ theorem ForwardQueue_park_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (r : 
   · have hm : i.val ∈ s.owners := by
       rw [← h, ← ho]; exact List.mem_map_of_mem (List.getElem_mem hg)
     have hroom : hasRoom r s i.val = true := by simp [hasRoom, hm]
-    obtain ⟨q1, hc, hw1, hb1, he1, ho1, hl1⟩ := close_gap_wf q hw g hg i ho
+    have hgR : g.val < R.val := lt_of_lt_of_le hg (entries_length_le q)
+    have hget := packed_get R.val (entriesOf q) g.val hg
+    rw [← hw.packed] at hget
+    let q0 : queue.ForwardQueue R := { q with entries := aset q.entries g.val none }
+    obtain ⟨q1, hc0, hb1, hh1, hcells0⟩ := close_gap_cells q0 g
+    have hcells : ∀ j < R.val, q1.entries.val[j]? =
+        some (if j < g.val then (q.entries.val[j]?).join else (q.entries.val[j + 1]?).join) := by
+      intro j hj
+      rw [hcells0 j hj]
+      by_cases hlt : j < g.val
+      · have hne : ¬ g.val = j := by omega
+        simp [q0, aset_val, hlt, hne]
+      · have hne : ¬ g.val = j + 1 := by omega
+        simp [q0, aset_val, hlt, hne]
+    have hle := entries_length_le q
+    have hv : q1.entries.val = packed R.val ((entriesOf q).eraseIdx g.val) := by
+      refine packed_eraseIdx R.val (entriesOf q) g.val hg hle _ (by simp) (fun j hj => ?_)
+      rw [← hw.packed]; exact hcells j hj
+    have he1 : entriesOf q1 = (entriesOf q).filter (fun e => e.ordinal != i) := by
+      have : entriesOf q1 = (entriesOf q).eraseIdx g.val := by
+        show q1.entries.val.filterMap id = _; rw [hv, packed_entries]
+      rw [this, eraseIdx_eq_filter (entriesOf q) g.val hg i ho hw.nodup]
+    have ho1 : ownersOf q1 = (ownersOf q).erase i.val := by
+      unfold ownersOf
+      rw [he1, filter_ordinals]
+      exact (erase_eq_filter' _ _ hw.nodup).symm
+    have hl1 : (entriesOf q1).length + 1 = (entriesOf q).length := by
+      have : entriesOf q1 = (entriesOf q).eraseIdx g.val := by
+        show q1.entries.val.filterMap id = _; rw [hv, packed_entries]
+      rw [this, List.length_eraseIdx_of_lt hg]; omega
+    have hw1 : QueueWf q1 := by
+      refine ⟨?_, ?_, ?_, by rw [hb1]; exact hw.bound⟩
+      · have : entriesOf q1 = (entriesOf q).eraseIdx g.val := by
+          show q1.entries.val.filterMap id = _; rw [hv, packed_entries]
+        rw [this]; exact hv
+      · rw [hh1, show q0.held = q.held from rfl, hw.count]; omega
+      · rw [ho1]; exact List.Nodup.erase _ hw.nodup
     have hlt : (entriesOf q1).length < R.val := by omega
-    have hh1 : q1.held.val < q1.entries.val.length := by rw [hw1.count]; simpa using hlt
-    obtain ⟨back, hgm, hbk⟩ := slice_get_mut q1.entries q1.held hh1
+    have hh1' : q1.held.val < q1.entries.val.length := by rw [hw1.count]; simpa using hlt
+    obtain ⟨back, hgm, hbk⟩ := slice_get_mut q1.entries q1.held hh1'
     have hs := saturating_succ (i := q1.held) (n := R) (by rw [hw1.count]; exact hlt)
     have hfresh : i.val ∉ ownersOf q1 := by
       rw [ho1]; exact fun hx => (List.Nodup.mem_erase_iff hw.nodup).mp hx |>.1 rfl
-    have hget := packed_get R.val (entriesOf q) g.val hg
-    rw [← hw.packed] at hget
     have hframe : parkFrame q i c = (entriesOf q)[g.val].frame := by
       unfold parkFrame heldBy
       rw [find_at _ _ g.val hg (by simpa using ho) (fun j hj => by simpa using hbefore j hj)]
       rfl
     obtain ⟨hw2, he2⟩ := append_wf q1 hw1 hlt ⟨i, .Parked, (entriesOf q)[g.val].frame⟩ hfresh
       (core.num.Usize.saturating_add q1.held 1#usize) (by rw [hs, hw1.count])
+    have hgLen : g.val < q.entries.val.length := by simpa using hgR
+    have hget' : q.entries.val[g.val]'hgLen = some (entriesOf q)[g.val] := by
+      rw [List.getElem?_eq_getElem hgLen] at hget
+      exact Option.some.inj hget
     refine ⟨.Ok (), _, by
-      simp [hp, queue.ForwardQueue.impl.repark, entry_at_eq, hget, hc, ho,
-        queue.ForwardQueue.impl.append_parked, lift, Array.to_slice_mut, hgm, hbk]
+      simp [hp, queue.ForwardQueue.impl.repark, take_entry_eq, hget', hgR,
+        show { q with entries := aset q.entries g.val none } = q0 from rfl, hc0, ho,
+        queue.ForwardQueue.impl.append_parked_owned, lift, Array.to_slice_mut, hgm, hbk]
       exact rfl, fun _ => ?_,
       fun hx => by rw [hroom] at hx; cases hx⟩
     refine ⟨rfl, ?_, hw2, hb1, by rw [he2, he1, hframe]⟩
@@ -617,7 +687,8 @@ theorem ForwardQueue_park_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (r : 
         have : e.ordinal ≠ i := fun hx => hno (by rw [← h, ← hx]; exact List.mem_map_of_mem he)
         simpa using this
       refine ⟨.Ok (), _, by
-        simp [hge, queue.ForwardQueue.impl.append_parked, lift, Array.to_slice_mut, hgm, hbk]
+        simp [hge, OpaqueCarrier_clone_eq, queue.ForwardQueue.impl.append_parked_owned, lift,
+          Array.to_slice_mut, hgm, hbk]
         exact rfl, fun _ => ?_,
         fun hx => by rw [hroom] at hx; cases hx⟩
       refine ⟨rfl, ?_, hw2, rfl, by rw [he2, hfil]⟩
@@ -631,17 +702,17 @@ theorem ForwardQueue_park_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (r : 
 /-- A fresh owner needs a faithful input description. For a retry, the ticket comes from
 `pending` and there is no constraint on the caller's carrier. The retained value itself,
 including its deadline, survives the move to the tail. -/
-theorem ForwardQueue_park_refines (key : Uri → Std.U64) (r : Route) (q : queue.ForwardQueue R)
+theorem ForwardQueue_park_refines (r : Route) (q : queue.ForwardQueue R)
     (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners) (hb : q.bound.val = r.slots)
-    (hret : s.owners.length ≤ r.slots) (ht : PendingCarriers key r q s)
+    (hret : s.owners.length ≤ r.slots) (ht : PendingCarriers r q s)
     (i : Std.U64) (c : carrier.OpaqueCarrier) (t : Ticket)
     (hretry : i.val ∈ s.owners → s.pending i.val = some t)
-    (hfresh : i.val ∉ s.owners → CarrierMatches key r t.frame c) :
+    (hfresh : i.val ∉ s.owners → CarrierMatches r t.frame c) :
     ∃ res q', queue.ForwardQueue.impl.park q i c = ok (res, q') ∧
       (hasRoom r s i.val = true →
         res = .Ok () ∧ QueueWf q' ∧ q'.bound = q.bound ∧
         ownersOf q' = (enqueue s i.val t).owners ∧
-        PendingCarriers key r q' (enqueue s i.val t) ∧
+        PendingCarriers r q' (enqueue s i.val t) ∧
         queue.ForwardQueue.impl.stage q' i = ok (some .Parked) ∧
         (i.val ∈ s.owners → queue.ForwardQueue.impl.carrier q' i =
           queue.ForwardQueue.impl.carrier q i)) ∧
@@ -671,7 +742,7 @@ theorem ForwardQueue_park_refines (key : Uri → Std.U64) (r : Route) (q : queue
         (show e.ordinal ≠ i by simpa using hne) (UScalar.eq_of_val_eq eq)
       simpa [enqueue, hold, hdiff] using ht e hm
     · refine ⟨{ t with stage := .parked }, by simp [enqueue, hold], ?_⟩
-      change CarrierMatches key r t.frame (parkFrame q i c)
+      change CarrierMatches r t.frame (parkFrame q i c)
       by_cases hm : i.val ∈ s.owners
       · obtain ⟨prev, hmem, hi, hprev⟩ := old hm
         obtain ⟨u, hu, hc⟩ := ht prev hmem
@@ -707,12 +778,14 @@ theorem ForwardQueue_remove_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s 
     have : e.ordinal ≠ i := fun hx => hno (by rw [← h, ← hx]; exact List.mem_map_of_mem he)
     simpa using this
 
-theorem ForwardQueue_mark_invoked_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
+theorem ForwardQueue_mark_invoked_entries (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
     (h : ownersOf q = s.owners) (i : Std.U64) :
     ∃ res q', queue.ForwardQueue.impl.mark_invoked q i = ok (res, q') ∧
       (s.owners.contains i.val = true →
         res = .Ok () ∧ ownersOf q' = s.owners ∧ QueueWf q' ∧ q'.bound = q.bound ∧
-          (heldBy q' i).map (·.stage) = some .Invoked) ∧
+          (heldBy q' i).map (·.stage) = some .Invoked ∧
+          (∀ e ∈ entriesOf q', (e ∈ entriesOf q ∧ e.ordinal ≠ i) ∨
+            ∃ e0 ∈ entriesOf q, e0.ordinal = i ∧ e = { e0 with stage := .Invoked })) ∧
       (s.owners.contains i.val = false → res = .Err .NotRetained ∧ q' = q) := by
   unfold queue.ForwardQueue.impl.mark_invoked
   rcases position_wf q hw i with ⟨g, hg, ho, hbf, hp⟩ | ⟨hno, hp⟩
@@ -748,16 +821,42 @@ theorem ForwardQueue_mark_invoked_spec (q : queue.ForwardQueue R) (hw : QueueWf 
       · rename_i hj; subst hj; simp [he']
       · rfl
     refine ⟨rfl, by rw [hown, h], ⟨by rw [hent]; exact hv, by rw [hent, List.length_set]; exact hw.count,
-      by rw [hown]; exact hw.nodup, hw.bound⟩, rfl, ?_⟩
-    unfold heldBy
-    have hg' : g.val < ((entriesOf q).set g.val e').length := by simpa using hg
-    rw [hent, find_at _ _ g.val hg' (by simp [he', ho])
-      (fun j hj => by
-        rw [List.getElem_set_ne (by omega)]
-        simpa using hbf j hj)]
-    simp [he']
+      by rw [hown]; exact hw.nodup, hw.bound⟩, rfl, ?_, ?_⟩
+    · unfold heldBy
+      have hg' : g.val < ((entriesOf q).set g.val e').length := by simpa using hg
+      rw [hent, find_at _ _ g.val hg' (by simp [he', ho])
+        (fun j hj => by
+          rw [List.getElem_set_ne (by omega)]
+          simpa using hbf j hj)]
+      simp [he']
+    · intro e hem
+      rw [hent] at hem
+      obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hem
+      have hj' : j < (entriesOf q).length := by simpa using hj
+      by_cases hgj : g.val = j
+      · subst hgj
+        rw [List.getElem_set_self]
+        exact Or.inr ⟨(entriesOf q)[g.val], List.getElem_mem hg, ho, he'⟩
+      · rw [List.getElem_set_ne hgj]
+        refine Or.inl ⟨List.getElem_mem hj', fun hord => ?_⟩
+        have hji : g.val = j :=
+          (List.Nodup.getElem_inj_iff hw.nodup).mp (by
+            show ((entriesOf q).map (·.ordinal.val))[g.val]'(by simp [hg]) =
+              ((entriesOf q).map (·.ordinal.val))[j]'(by simp [hj'])
+            simp only [List.getElem_map]; rw [ho, hord])
+        exact hgj hji
   · rw [h] at hno
     exact ⟨.Err .NotRetained, q, by simp [hp], fun hx => absurd (by simpa using hx) hno,
       fun _ => ⟨rfl, rfl⟩⟩
+
+theorem ForwardQueue_mark_invoked_spec (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State)
+    (h : ownersOf q = s.owners) (i : Std.U64) :
+    ∃ res q', queue.ForwardQueue.impl.mark_invoked q i = ok (res, q') ∧
+      (s.owners.contains i.val = true →
+        res = .Ok () ∧ ownersOf q' = s.owners ∧ QueueWf q' ∧ q'.bound = q.bound ∧
+          (heldBy q' i).map (·.stage) = some .Invoked) ∧
+      (s.owners.contains i.val = false → res = .Err .NotRetained ∧ q' = q) := by
+  obtain ⟨res, q', h1, h2, h3⟩ := ForwardQueue_mark_invoked_entries q hw s h i
+  exact ⟨res, q', h1, fun ht => let ⟨a, b, c, d, e, _⟩ := h2 ht; ⟨a, b, c, d, e⟩, h3⟩
 
 end UpStreamerCoreProofs

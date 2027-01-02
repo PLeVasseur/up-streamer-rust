@@ -14,12 +14,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use up_core::{RefusalCode, UCode, UUID};
+use up_core::{
+    AuthorityName, EncodingId, EntityId, LeaseEvidence, LoanAccessClass, RefusalCode,
+    UAttributesRef, UCode, UMessageType, UPriority, UStatusCode, UUID, UUri,
+};
 use up_streamer_core::{
-    CarrierBody, CarrierHeader, CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange,
-    EgressDecoding, EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt,
-    ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, LoanAccess,
-    LossCounters, MetadataEvidence, MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier,
+    CarrierBody, CarrierLeg, CarrierPlacement, CoverageChange, EncodingFilter, FailedSubmit,
+    ForwardAttempt, ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute,
+    LoanAccess, LossCounters, MetadataEvidence, MetadataSource, NativeIdentity, OpaqueCarrier,
     OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
     ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
     RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
@@ -228,7 +230,7 @@ impl Rng {
         }
     }
 
-    fn pick_body(&mut self) -> CarrierBody {
+    fn pick_body(&mut self, allow_short_init: bool) -> CarrierBody {
         match self.range_u64(4) {
             0 => CarrierBody::Absent,
             1..=2 => {
@@ -244,18 +246,24 @@ impl Rng {
             }
             _ => {
                 let representation = self.range_u64(3) + 100;
-                let extent = match self.range_u64(5) {
+                let extent: u64 = match self.range_u64(5) {
                     0 => 0,
                     1 => 32,
                     2 => 64,
                     3 => 128,
-                    _ => u64::MAX,
+                    _ => 256,
                 };
-                let initialized = match self.range_u64(4) {
-                    0 => extent,
-                    1 => extent.saturating_add(8),
-                    2 => extent.saturating_sub(1),
-                    _ => 0,
+                let initialized = if allow_short_init {
+                    match self.range_u64(4) {
+                        0 => extent,
+                        1 => extent.saturating_add(8),
+                        2 => extent.saturating_sub(1),
+                        _ => 0,
+                    }
+                } else if self.next_bool() {
+                    extent
+                } else {
+                    extent.saturating_add(8)
                 };
                 CarrierBody::Loaned {
                     representation,
@@ -266,68 +274,55 @@ impl Rng {
         }
     }
 
-    fn pick_evidence(&mut self) -> MetadataEvidence {
-        let reuse = if self.next_bool() {
-            MetadataReuse::Eligible
-        } else {
-            MetadataReuse::Ineligible
-        };
-        let raw_decoding = if self.next_bool() {
-            EgressDecoding::Exact
-        } else {
-            EgressDecoding::Mismatch
-        };
-        let raw_coverage = if self.next_bool() {
-            CoverageChange::Unchanged
-        } else {
-            CoverageChange::Changed
-        };
-        let conversion = if self.next_bool() {
-            ConversionEvidence::Present {
-                decoding: if self.next_bool() {
-                    EgressDecoding::Exact
-                } else {
-                    EgressDecoding::Mismatch
-                },
-                coverage: if self.next_bool() {
-                    CoverageChange::Unchanged
-                } else {
-                    CoverageChange::Changed
-                },
-            }
-        } else {
-            ConversionEvidence::Absent
-        };
-        let declared_change = if self.next_bool() {
-            CoverageChange::Unchanged
-        } else {
-            CoverageChange::Changed
-        };
+    fn pick_evidence(&mut self) -> EvidenceSpec {
+        let layout = u32::try_from(self.range_u64(4)).unwrap_or(0);
         let claim = if self.next_bool() {
             ProtectionClaim::Claimed
         } else {
             ProtectionClaim::Unclaimed
         };
-        let layout = u32::try_from(self.range_u64(4)).unwrap_or(0);
-        MetadataEvidence {
-            reuse,
-            raw_decoding,
-            raw_coverage,
-            conversion,
-            declared_change,
-            claim,
-            layout,
+        match self.range_u64(3) {
+            0 => EvidenceSpec::Reused {
+                layout,
+                raw_coverage: if self.next_bool() {
+                    CoverageChange::Unchanged
+                } else {
+                    CoverageChange::Changed
+                },
+                claim,
+            },
+            1 => EvidenceSpec::Converted {
+                layout,
+                coverage: if self.next_bool() {
+                    CoverageChange::Unchanged
+                } else {
+                    CoverageChange::Changed
+                },
+                declared_change: if self.next_bool() {
+                    CoverageChange::Unchanged
+                } else {
+                    CoverageChange::Changed
+                },
+                claim,
+            },
+            _ => EvidenceSpec::Unsupported { layout },
         }
     }
 
-    fn pick_frame(&mut self, source: u64, valid_uuid: bool, env_ok: bool) -> FrameSpec {
+    fn pick_frame_with(
+        &mut self,
+        source: u64,
+        valid_uuid: bool,
+        env_ok: bool,
+        allow_short_init: bool,
+    ) -> FrameSpec {
         let ts = self.pick_ts_ms();
         let (id_hi, id_lo) = if valid_uuid {
             self.pick_valid_v7_words(ts)
         } else {
             self.pick_invalid_uuid_words()
         };
-        let body = self.pick_body();
+        let body = self.pick_body(allow_short_init);
         let evidence = self.pick_evidence();
         let positive_ttl = env_ok && (source % 2 == 1);
         let ttl_ms = self.pick_ttl_ms(positive_ttl);
@@ -360,6 +355,10 @@ impl Rng {
         }
     }
 
+    fn pick_frame(&mut self, source: u64, valid_uuid: bool, env_ok: bool) -> FrameSpec {
+        self.pick_frame_with(source, valid_uuid, env_ok, false)
+    }
+
     fn pick_cause(&mut self, filter_id: Option<u32>) -> Result<ForwardError, String> {
         let status = self.pick_refusal_code()?;
         Ok(match self.range_u64(17) {
@@ -388,6 +387,92 @@ impl Rng {
     }
 }
 
+const VALID_TRACE: &[u8] = b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const VALID_UUID: UUID = UUID::from_words(65_564_672, 0x8000_0000_0000_0000);
+const TOKEN_BYTES: [u8; 256] = [1u8; 256];
+
+fn uri_of_source(key: u64) -> UUri {
+    let auth: AuthorityName = "veh".parse().unwrap_or_else(|_| AuthorityName::empty());
+    let service = u16::try_from(key & 0xFFFF).unwrap_or(1);
+    let resource = if key.is_multiple_of(2) { 0x8001 } else { 0 };
+    UUri::new(auth, EntityId::from_parts(service, 1), 1, resource)
+        .unwrap_or_else(|_| UUri::local(service, 1, 1, resource).unwrap_or_else(|_| UUri::any()))
+}
+
+fn auth_only_uri() -> UUri {
+    let auth: AuthorityName = "dst".parse().unwrap_or_else(|_| AuthorityName::empty());
+    UUri::for_authority(auth).unwrap_or_else(|_| UUri::any())
+}
+
+fn method_uri() -> UUri {
+    let auth: AuthorityName = "dst".parse().unwrap_or_else(|_| AuthorityName::empty());
+    UUri::new(auth, EntityId::from_parts(1, 1), 1, 1).unwrap_or_else(|_| UUri::any())
+}
+
+/// Checked metadata evidence spec serialized identically for Rust and Lean.
+#[derive(Debug, Clone, Copy)]
+enum EvidenceSpec {
+    Reused {
+        layout: u32,
+        raw_coverage: CoverageChange,
+        claim: ProtectionClaim,
+    },
+    Converted {
+        layout: u32,
+        coverage: CoverageChange,
+        declared_change: CoverageChange,
+        claim: ProtectionClaim,
+    },
+    Unsupported {
+        layout: u32,
+    },
+}
+
+impl EvidenceSpec {
+    const fn to_evidence(self) -> MetadataEvidence {
+        match self {
+            EvidenceSpec::Reused {
+                layout,
+                raw_coverage,
+                claim,
+            } => MetadataEvidence::reused(layout, raw_coverage, claim),
+            EvidenceSpec::Converted {
+                layout,
+                coverage,
+                declared_change,
+                claim,
+            } => MetadataEvidence::converted(layout, coverage, declared_change, claim),
+            EvidenceSpec::Unsupported { layout } => MetadataEvidence::unsupported(layout),
+        }
+    }
+
+    fn wire_csv(self) -> String {
+        match self {
+            EvidenceSpec::Reused {
+                layout,
+                raw_coverage,
+                claim,
+            } => format!(
+                "1,1,{},0,0,0,0,{},{layout}",
+                b_str(matches!(raw_coverage, CoverageChange::Changed)),
+                b_str(matches!(claim, ProtectionClaim::Claimed)),
+            ),
+            EvidenceSpec::Converted {
+                layout,
+                coverage,
+                declared_change,
+                claim,
+            } => format!(
+                "0,0,1,1,1,{},{},{},{layout}",
+                b_str(matches!(coverage, CoverageChange::Changed)),
+                b_str(matches!(declared_change, CoverageChange::Changed)),
+                b_str(matches!(claim, ProtectionClaim::Claimed)),
+            ),
+            EvidenceSpec::Unsupported { layout } => format!("0,0,1,0,0,0,1,0,{layout}"),
+        }
+    }
+}
+
 /// Complete frame description serialized identically for both `up-streamer-core` and Lean `Frame`.
 #[derive(Debug, Clone, Copy)]
 struct FrameSpec {
@@ -399,47 +484,173 @@ struct FrameSpec {
     extra_mask: u8,
     tok_len: u32,
     body: CarrierBody,
-    evidence: MetadataEvidence,
+    evidence: EvidenceSpec,
 }
 
 impl FrameSpec {
-    fn computed_fields(&self) -> u8 {
-        let is_ser = u8::from(matches!(self.body, CarrierBody::Serialized { .. }));
-        let has_tok = u8::from(self.tok_len > 0);
-        if self.env_ok && self.source.is_multiple_of(2) {
-            5 + (self.extra_mask & 1) + ((self.extra_mask >> 1) & 1) + is_ser
+    fn to_carrier_for_route(self, route_source_key: u64) -> Result<OpaqueCarrier, ForwardError> {
+        let src_uri = uri_of_source(self.source);
+        let route_uri = uri_of_source(route_source_key);
+        let auth_sink = auth_only_uri();
+        let meth_sink = method_uri();
+        let tok_slice = usize::try_from(self.tok_len)
+            .ok()
+            .filter(|&n| n > 0)
+            .and_then(|n| TOKEN_BYTES.get(..n));
+        let id = Some(UUID::from_words(self.id_hi, self.id_lo));
+        let (payload_len, native_repr, encoding, lease) = match self.body {
+            CarrierBody::Absent => (
+                None,
+                None,
+                None,
+                LeaseEvidence {
+                    payload_base: 0,
+                    payload_align: 64,
+                    extent: 0,
+                    initialized_len: 0,
+                    generation: 0,
+                    access_class: LoanAccessClass::Held,
+                },
+            ),
+            CarrierBody::Serialized { encoding, length } => {
+                let len = u32::try_from(length).unwrap_or(u32::MAX);
+                (
+                    Some(len),
+                    None,
+                    Some(EncodingId(encoding)),
+                    LeaseEvidence {
+                        payload_base: 64,
+                        payload_align: 64,
+                        extent: len.saturating_add(16),
+                        initialized_len: len,
+                        generation: 1,
+                        access_class: LoanAccessClass::Held,
+                    },
+                )
+            }
+            CarrierBody::Loaned {
+                representation,
+                extent,
+                initialized,
+            } => {
+                let ext = u32::try_from(extent).unwrap_or(u32::MAX);
+                let init = u32::try_from(initialized).unwrap_or(u32::MAX);
+                (
+                    Some(ext),
+                    Some(representation),
+                    None,
+                    LeaseEvidence {
+                        payload_base: 64,
+                        payload_align: 64,
+                        extent: init.max(ext).saturating_add(16),
+                        initialized_len: init,
+                        generation: 1,
+                        access_class: LoanAccessClass::Held,
+                    },
+                )
+            }
+        };
+
+        let attrs = if self.env_ok && self.source.is_multiple_of(2) {
+            UAttributesRef {
+                kind: Some(UMessageType::Publish),
+                id,
+                source: Some(&src_uri),
+                sink: if (self.extra_mask & 1) != 0 {
+                    Some(&auth_sink)
+                } else {
+                    None
+                },
+                priority: UPriority::CS4.to_i32(),
+                ttl: self.ttl_ms,
+                permission_level: None,
+                token: tok_slice,
+                request_id: None,
+                commstatus: None,
+                traceparent: if (self.extra_mask & 2) != 0 {
+                    Some(VALID_TRACE)
+                } else {
+                    None
+                },
+                encoding,
+            }
         } else if self.env_ok {
-            5 + 1 + has_tok + (self.extra_mask & 1) + ((self.extra_mask >> 1) & 1) + is_ser
+            UAttributesRef {
+                kind: Some(UMessageType::Request),
+                id,
+                source: Some(&src_uri),
+                sink: Some(&meth_sink),
+                priority: UPriority::CS4.to_i32(),
+                ttl: self.ttl_ms,
+                permission_level: if (self.extra_mask & 1) != 0 {
+                    Some(1)
+                } else {
+                    None
+                },
+                token: tok_slice,
+                request_id: None,
+                commstatus: None,
+                traceparent: if (self.extra_mask & 2) != 0 {
+                    Some(VALID_TRACE)
+                } else {
+                    None
+                },
+                encoding,
+            }
         } else {
-            5 + (self.extra_mask & 1)
-                + has_tok
-                + ((self.extra_mask >> 1) & 1)
-                + ((self.extra_mask >> 2) & 1)
-                + ((self.extra_mask >> 3) & 1)
-                + ((self.extra_mask >> 4) & 1)
-                + is_ser
-        }
+            UAttributesRef {
+                kind: None,
+                id,
+                source: Some(&src_uri),
+                sink: if (self.extra_mask & 1) != 0 {
+                    Some(&auth_sink)
+                } else {
+                    None
+                },
+                priority: UPriority::CS4.to_i32(),
+                ttl: self.ttl_ms,
+                permission_level: if (self.extra_mask & 8) != 0 {
+                    Some(1)
+                } else {
+                    None
+                },
+                token: tok_slice,
+                request_id: if (self.extra_mask & 2) != 0 {
+                    Some(VALID_UUID)
+                } else {
+                    None
+                },
+                commstatus: if (self.extra_mask & 4) != 0 {
+                    Some(UStatusCode::CANCELLED)
+                } else {
+                    None
+                },
+                traceparent: if (self.extra_mask & 16) != 0 {
+                    Some(b"bad")
+                } else {
+                    None
+                },
+                encoding,
+            }
+        };
+
+        OpaqueCarrier::from_ingress(
+            &attrs,
+            &route_uri,
+            payload_len,
+            native_repr,
+            lease,
+            self.evidence.to_evidence(),
+        )
     }
 
-    fn to_carrier(self, fields_override: Option<u8>) -> Result<OpaqueCarrier, ForwardError> {
-        let header = CarrierHeader {
-            source: self.source,
-            id: UUID::from_words(self.id_hi, self.id_lo),
-            ttl_ms: self.ttl_ms,
-            envelope: if self.env_ok {
-                EnvelopeCheck::Valid
-            } else {
-                EnvelopeCheck::Invalid
-            },
-            fields: fields_override.unwrap_or_else(|| self.computed_fields()),
-            token_length: self.tok_len,
-        };
-        OpaqueCarrier::new(header, self.body, self.evidence)
+    fn to_carrier(self) -> Result<OpaqueCarrier, ForwardError> {
+        self.to_carrier_for_route(self.source)
     }
 
     fn wire_token(&self) -> String {
         let body_csv = fmt_body_csv(&self.body);
-        let ev_csv = fmt_evidence_csv(&self.evidence);
+        let ev_csv = self.evidence.wire_csv();
         format!(
             "{}:{}:{}:{}:{}:{}:{}:{body_csv}:{ev_csv}",
             self.source,
@@ -472,13 +683,6 @@ fn opt_u32_str(v: Option<u32>) -> String {
 }
 
 fn opt_u16_str(v: Option<u16>) -> String {
-    match v {
-        None => "-".to_owned(),
-        Some(n) => n.to_string(),
-    }
-}
-
-fn opt_u8_str(v: Option<u8>) -> String {
     match v {
         None => "-".to_owned(),
         Some(n) => n.to_string(),
@@ -612,34 +816,6 @@ fn fmt_body_csv(body: &CarrierBody) -> String {
     }
 }
 
-fn fmt_evidence_csv(ev: &MetadataEvidence) -> String {
-    let reuse = matches!(ev.reuse, MetadataReuse::Eligible);
-    let raw_exact = matches!(ev.raw_decoding, EgressDecoding::Exact);
-    let raw_changed = matches!(ev.raw_coverage, CoverageChange::Changed);
-    let (conv_kind, conv_exact, conv_changed) = match ev.conversion {
-        ConversionEvidence::Absent => (false, false, false),
-        ConversionEvidence::Present { decoding, coverage } => (
-            true,
-            matches!(decoding, EgressDecoding::Exact),
-            matches!(coverage, CoverageChange::Changed),
-        ),
-    };
-    let decl_changed = matches!(ev.declared_change, CoverageChange::Changed);
-    let claim = matches!(ev.claim, ProtectionClaim::Claimed);
-    format!(
-        "{},{},{},{},{},{},{},{},{}",
-        b_str(reuse),
-        b_str(raw_exact),
-        b_str(raw_changed),
-        b_str(conv_kind),
-        b_str(conv_exact),
-        b_str(conv_changed),
-        b_str(decl_changed),
-        b_str(claim),
-        ev.layout
-    )
-}
-
 fn fmt_cause(cause: ForwardError) -> String {
     match cause {
         ForwardError::Malformed => "malformed".to_owned(),
@@ -702,6 +878,7 @@ fn fmt_route_config_error(e: RouteConfigError) -> &'static str {
     match e {
         RouteConfigError::RetentionExceedsCapacity => "err:retention_exceeds_capacity",
         RouteConfigError::SparseMonitors => "err:sparse_monitors",
+        RouteConfigError::InvalidSource => "err:invalid_source",
         RouteConfigError::RetentionExceedsStorage => "err:retention_exceeds_storage",
         RouteConfigError::CapacityExceedsStorage => "err:capacity_exceeds_storage",
         RouteConfigError::DuplicateId => "err:duplicate_id",
@@ -717,6 +894,8 @@ fn fmt_route_error(e: RouteError) -> &'static str {
         RouteError::NotLive => "err:not_live",
         RouteError::NotAwaitingRelease => "err:not_awaiting_release",
         RouteError::ForeignCause => "err:foreign_cause",
+        RouteError::AlreadyInvoked => "err:already_invoked",
+        RouteError::NotInvoked => "err:not_invoked",
     }
 }
 
@@ -743,7 +922,7 @@ fn fmt_route_token(desc: &RouteDescriptor<2, 3>) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{}:{}:{enc_str}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{mon0},{mon1}",
         desc.id,
-        desc.source,
+        desc.source.uentity_type_id(),
         leg_code(desc.path.ingress),
         leg_code(desc.path.egress),
         fmt_opt_native(desc.path.ingress_native),
@@ -763,15 +942,11 @@ fn fmt_route_token(desc: &RouteDescriptor<2, 3>) -> String {
     )
 }
 
-fn valid_evidence(layout: u32) -> MetadataEvidence {
-    MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Claimed,
+const fn valid_evidence(layout: u32) -> EvidenceSpec {
+    EvidenceSpec::Reused {
         layout,
+        raw_coverage: CoverageChange::Unchanged,
+        claim: ProtectionClaim::Claimed,
     }
 }
 
@@ -781,7 +956,7 @@ fn valid_evidence(layout: u32) -> MetadataEvidence {
 
 fn eval_carrier_case(
     id: String,
-    fields_override: Option<u8>,
+    route_source_key: u64,
     frame: FrameSpec,
     wall: Option<u64>,
     egress: CarrierLeg,
@@ -789,18 +964,19 @@ fn eval_carrier_case(
     out_layout: u32,
 ) -> Result<DrtCase, String> {
     let input = format!(
-        "carrier {id} {} {} {} {} {} {out_layout}",
-        opt_u8_str(fields_override),
+        "carrier {id} {route_source_key} {} {} {} {} {out_layout}",
         frame.wire_token(),
         opt_u64_str(wall),
         leg_code(egress),
         access_code(access),
     );
-    let rust_verdict = match frame.to_carrier(fields_override) {
+    let rust_verdict = match frame.to_carrier_for_route(route_source_key) {
         Err(ForwardError::Malformed) => format!("carrier {id} err:malformed"),
+        Err(ForwardError::Unreserved) => format!("carrier {id} err:unreserved"),
+        Err(ForwardError::LoanRejected) => format!("carrier {id} err:loan"),
         Err(other) => {
             return Err(format!(
-                "unexpected OpaqueCarrier::new error for {id}: {other}"
+                "unexpected OpaqueCarrier::from_ingress error for {id}: {other}"
             ));
         }
         Ok(carrier) => {
@@ -818,7 +994,7 @@ fn eval_carrier_case(
             };
             let perm_desc = RouteDescriptor::<0, 0> {
                 id: 1,
-                source: carrier.source(),
+                source: carrier.source().clone(),
                 path: RoutePath {
                     ingress: CarrierLeg::Slot,
                     egress,
@@ -880,18 +1056,11 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
     let bad_var = ((1_000u64 << 16) | 0x7000, 3u64 << 62);
     let base_ev = valid_evidence(0);
 
-    type CarrierBoundary = (
-        Option<u8>,
-        FrameSpec,
-        Option<u64>,
-        CarrierLeg,
-        LoanAccess,
-        u32,
-    );
+    type CarrierBoundary = (u64, FrameSpec, Option<u64>, CarrierLeg, LoanAccess, u32);
     let boundaries: Vec<CarrierBoundary> = vec![
         // Non-v7 UUIDs (NIL, v4, bad variant)
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: 0,
@@ -909,7 +1078,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             0,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v4.0,
@@ -927,7 +1096,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             0,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: bad_var.0,
@@ -944,9 +1113,9 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             LoanAccess::Held,
             0,
         ),
-        // Invalid fields (< 5 and > 12)
+        // Source URI mismatch at from_ingress -> Unreserved
         (
-            Some(0),
+            4,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -963,8 +1132,9 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             LoanAccess::Held,
             0,
         ),
+        // Insufficiently initialized loan at from_ingress -> LoanRejected
         (
-            Some(4),
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -973,7 +1143,11 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                 env_ok: true,
                 extra_mask: 0,
                 tok_len: 0,
-                body: CarrierBody::Absent,
+                body: CarrierBody::Loaned {
+                    representation: 100,
+                    extent: 32,
+                    initialized: 16,
+                },
                 evidence: base_ev,
             },
             None,
@@ -981,8 +1155,9 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             LoanAccess::Held,
             0,
         ),
+        // Loaned forwarded length < initialized length < loan capacity -> admitted with forwarded extent
         (
-            Some(13),
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -991,25 +1166,11 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                 env_ok: true,
                 extra_mask: 0,
                 tok_len: 0,
-                body: CarrierBody::Absent,
-                evidence: base_ev,
-            },
-            None,
-            CarrierLeg::Slot,
-            LoanAccess::Held,
-            0,
-        ),
-        (
-            Some(255),
-            FrameSpec {
-                source: 2,
-                id_hi: v7_1000.0,
-                id_lo: v7_1000.1,
-                ttl_ms: 0,
-                env_ok: true,
-                extra_mask: 0,
-                tok_len: 0,
-                body: CarrierBody::Absent,
+                body: CarrierBody::Loaned {
+                    representation: 100,
+                    extent: 16,
+                    initialized: 32,
+                },
                 evidence: base_ev,
             },
             None,
@@ -1019,7 +1180,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         ),
         // Exact deadline: now == created + ttl (ok), now == created + ttl + 1 (expired), wall=None (clock), ttl=0 + wall=None (ok)
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -1037,7 +1198,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             0,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -1055,7 +1216,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             0,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -1073,7 +1234,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             0,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_max.0,
@@ -1094,7 +1255,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             1,
         ),
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_max.0,
@@ -1108,17 +1269,11 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                     extent: 64,
                     initialized: 64,
                 },
-                evidence: MetadataEvidence {
-                    reuse: MetadataReuse::Eligible,
-                    raw_decoding: EgressDecoding::Exact,
-                    raw_coverage: CoverageChange::Changed,
-                    conversion: ConversionEvidence::Present {
-                        decoding: EgressDecoding::Exact,
-                        coverage: CoverageChange::Unchanged,
-                    },
+                evidence: EvidenceSpec::Converted {
+                    layout: 0,
+                    coverage: CoverageChange::Unchanged,
                     declared_change: CoverageChange::Unchanged,
                     claim: ProtectionClaim::Claimed,
-                    layout: 0,
                 },
             },
             Some(MAX_TS_48 + u64::from(u32::MAX) + 1),
@@ -1126,9 +1281,9 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
             LoanAccess::SourceAccess,
             1,
         ),
-        // Metadata unsupported (ineligible + no conversion)
+        // Metadata unsupported
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -1138,24 +1293,16 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                 extra_mask: 0,
                 tok_len: 0,
                 body: CarrierBody::Absent,
-                evidence: MetadataEvidence {
-                    reuse: MetadataReuse::Ineligible,
-                    raw_decoding: EgressDecoding::Exact,
-                    raw_coverage: CoverageChange::Unchanged,
-                    conversion: ConversionEvidence::Absent,
-                    declared_change: CoverageChange::Unchanged,
-                    claim: ProtectionClaim::Claimed,
-                    layout: 0,
-                },
+                evidence: EvidenceSpec::Unsupported { layout: 0 },
             },
             None,
             CarrierLeg::Bytes,
             LoanAccess::Held,
             0,
         ),
-        // Eligible raw with changed coverage and NO sound conversion -> reused with claim cleared
+        // Reused metadata with changed coverage -> reused with claim cleared
         (
-            None,
+            2,
             FrameSpec {
                 source: 2,
                 id_hi: v7_1000.0,
@@ -1168,14 +1315,10 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
                     encoding: 1,
                     length: 8,
                 },
-                evidence: MetadataEvidence {
-                    reuse: MetadataReuse::Eligible,
-                    raw_decoding: EgressDecoding::Exact,
-                    raw_coverage: CoverageChange::Changed,
-                    conversion: ConversionEvidence::Absent,
-                    declared_change: CoverageChange::Unchanged,
-                    claim: ProtectionClaim::Claimed,
+                evidence: EvidenceSpec::Reused {
                     layout: 2,
+                    raw_coverage: CoverageChange::Changed,
+                    claim: ProtectionClaim::Claimed,
                 },
             },
             None,
@@ -1185,11 +1328,12 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         ),
     ];
 
-    for (idx, (f_ov, frame, wall, egress, access, out_layout)) in boundaries.into_iter().enumerate()
+    for (idx, (route_src, frame, wall, egress, access, out_layout)) in
+        boundaries.into_iter().enumerate()
     {
         out.push(eval_carrier_case(
             format!("carrier_{idx:03}"),
-            f_ov,
+            route_src,
             frame,
             wall,
             egress,
@@ -1201,20 +1345,14 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
     while out.len() < CARRIER_VECTORS {
         let idx = out.len();
         let valid_uuid = rng.range_u64(5) != 0;
-        let bad_fields = valid_uuid && rng.range_u64(8) == 0;
-        let fields_override = if bad_fields {
-            Some(match rng.range_u64(4) {
-                0 => 0,
-                1 => 4,
-                2 => 13,
-                _ => 255,
-            })
-        } else {
-            None
-        };
         let source = rng.range_u64(10) + 1;
+        let route_source = if valid_uuid && rng.range_u64(8) == 0 {
+            source + 1
+        } else {
+            source
+        };
         let env_ok = rng.range_u64(5) != 0;
-        let frame = rng.pick_frame(source, valid_uuid, env_ok);
+        let frame = rng.pick_frame_with(source, valid_uuid, env_ok, true);
         let created_ms = frame.id_hi >> 16;
         let wall = rng.pick_wall(created_ms, frame.ttl_ms);
         let egress = rng.pick_leg();
@@ -1222,7 +1360,7 @@ fn generate_carrier_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         let out_layout = u32::try_from(rng.range_u64(4)).unwrap_or(0);
         out.push(eval_carrier_case(
             format!("carrier_{idx:03}"),
-            fields_override,
+            route_source,
             frame,
             wall,
             egress,
@@ -1255,7 +1393,7 @@ fn eval_route_case(
         fmt_closure(probe_closure),
     );
     let carrier = frame
-        .to_carrier(None)
+        .to_carrier()
         .map_err(|e| format!("route {id} carrier invalid: {e}"))?;
     let enc_filter_clone = desc.payload.encoding_filter.clone();
     let rust_verdict = match ForwardRoute::new(desc) {
@@ -1316,7 +1454,7 @@ struct RouteSpec {
 fn make_route_desc(spec: RouteSpec) -> RouteDescriptor<2, 3> {
     RouteDescriptor {
         id: spec.id,
-        source: spec.source,
+        source: uri_of_source(spec.source),
         path: RoutePath {
             ingress: spec.ingress,
             egress: spec.egress,
@@ -1734,6 +1872,144 @@ fn generate_route_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         RouteClosure::Disabled,
     )?);
 
+    // Boundary 11: Mismatched native declaration (`declared != ingress_id` despite
+    // equal `ingress_id == egress_id`, matching name, and positive alignment) fails closed.
+    let leg_enc2 = Some(NativeIdentity {
+        name: 100,
+        encoding: 2,
+        alignment: 8,
+    });
+    out.push(eval_route_case(
+        "route_011".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: leg_enc2,
+            egress_native: leg_enc2,
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
+    // Boundary 12: `LoanAccess::Invalid` fails closed even with matching native identities.
+    out.push(eval_route_case(
+        "route_012".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: native_100,
+            loan_access: LoanAccess::Invalid,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
+    // Boundary 13: Mismatched egress native `name` (same encoding & alignment) fails closed.
+    out.push(eval_route_case(
+        "route_013".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: native_100,
+            egress_native: Some(NativeIdentity {
+                name: 101,
+                encoding: 1,
+                alignment: 8,
+            }),
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
+    // Boundary 14: Unbound ingress native leg (while egress is bound) fails closed.
+    out.push(eval_route_case(
+        "route_014".to_owned(),
+        make_route_desc(RouteSpec {
+            id: 1,
+            source: 2,
+            ingress: CarrierLeg::Slot,
+            egress: CarrierLeg::Slot,
+            ingress_native: None,
+            egress_native: native_100,
+            loan_access: LoanAccess::Held,
+            output_layout: 0,
+            declared_native: native_100,
+            encoding_filter: None,
+            limits: base_limits,
+            queue: base_queue,
+            monitors: [None, None],
+        }),
+        FrameSpec {
+            body: CarrierBody::Loaned {
+                representation: 100,
+                extent: 32,
+                initialized: 32,
+            },
+            ..base_frame
+        },
+        RouteGate::Open,
+        Some(1_000),
+        1,
+        RouteClosure::Disabled,
+    )?);
+
     while out.len() < ROUTE_VECTORS {
         let idx = out.len();
         let route_source = rng.range_u64(4) + 1;
@@ -1958,11 +2234,11 @@ fn eval_forwarding_case(id: String, p: &ForwardingParams) -> Result<DrtCase, Str
 
     let carrier = p
         .frame
-        .to_carrier(None)
+        .to_carrier()
         .map_err(|e| format!("forwarding {id} invalid carrier: {e}"))?;
     let desc = RouteDescriptor::<0, 0> {
         id: p.route_id,
-        source: carrier.source(),
+        source: carrier.source().clone(),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: p.egress,
@@ -2198,6 +2474,36 @@ fn generate_forwarding_cases(rng: &mut Rng) -> Result<Vec<DrtCase>, String> {
         },
     )?);
 
+    // Boundary 5: Composed AckLost -> failure_status (Unknown) is non-retryable under Unavailable policy
+    let ack_lost_status = ForwardReport::AckLost
+        .failure_status()
+        .ok_or_else(|| "AckLost must yield Unknown refusal status".to_owned())?;
+    out.push(eval_forwarding_case(
+        "forwarding_005".to_owned(),
+        &ForwardingParams {
+            route_id: 1,
+            egress: CarrierLeg::Slot,
+            filter: None,
+            transient_mask: unavail_bit,
+            eligible_mask: unavail_bit,
+            report: ForwardReport::AckLost,
+            status: ack_lost_status,
+            has_room: true,
+            fuel: 2,
+            gate: RouteGate::Open,
+            wall: Some(1_000),
+            frame: frame_ttl,
+            ordinal: 2,
+            attempt_num: 0,
+            query_cause: ForwardError::Failed {
+                status: ack_lost_status,
+            },
+            losses: vec![ForwardError::Failed {
+                status: ack_lost_status,
+            }],
+        },
+    )?);
+
     while out.len() < FORWARDING_VECTORS {
         let idx = out.len();
         let source = rng.range_u64(6) + 1;
@@ -2294,7 +2600,7 @@ fn eval_queue_case(
                 let res = match op {
                     QueueOp::Park(ord, frame) => {
                         let c = frame
-                            .to_carrier(None)
+                            .to_carrier()
                             .map_err(|e| format!("queue {id} invalid carrier: {e}"))?;
                         match q.park(*ord, &c) {
                             Ok(()) => "ok".to_owned(),
@@ -2574,7 +2880,7 @@ fn eval_kernel_case(
         let res = match op {
             KernelOp::Ingest(frame, cap, wall) => {
                 let c = frame
-                    .to_carrier(None)
+                    .to_carrier()
                     .map_err(|e| format!("kernel {id} ingest carrier: {e}"))?;
                 let adm = kernel.ingest(&c, *cap, *wall);
                 fmt_admission(&adm)
@@ -2610,7 +2916,7 @@ fn eval_kernel_case(
     }
 
     let probe_carrier = probe_frame
-        .to_carrier(None)
+        .to_carrier()
         .map_err(|e| format!("kernel {id} probe carrier: {e}"))?;
     let route_for = opt_u32_str(kernel.route_for(&probe_carrier));
     let unknown_missing = kernel.occupied(unknown_rid) == Err(RouteError::UnknownRoute)
@@ -3379,7 +3685,7 @@ pub fn verify_live_oracle_negative_controls(oracle_bin: &Path) -> Result<usize, 
     // 1. carrier: valid UUIDv7 in Rust vs non-v7 UUIDv4 in Lean.
     let c_carrier = eval_carrier_case(
         "neg_carrier".to_owned(),
-        None,
+        2,
         good_frame,
         Some(1_000),
         CarrierLeg::Slot,
@@ -3387,7 +3693,7 @@ pub fn verify_live_oracle_negative_controls(oracle_bin: &Path) -> Result<usize, 
         0,
     )?;
     let bad_carrier = format!(
-        "carrier neg_carrier - {} 1000 1 0 0",
+        "carrier neg_carrier 2 {} 1000 1 0 0",
         bad_v4_frame.wire_token()
     );
 

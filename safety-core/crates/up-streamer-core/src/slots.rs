@@ -3,8 +3,32 @@
 //! Per-ordinal lifecycle of the occurrences that hold a forward slot.
 //!
 //! One bounded table names every ordinal that holds a slot, live or discarded.
-//! Settling, discarding and releasing each name an ordinal and move exactly
-//! that one, so a wrong, stale or repeated ordinal never frees another slot.
+//! Live entries retain their current settlement stage, remaining retry fuel,
+//! and executed attempt count so submit-start and submit-finish custody live
+//! inside the kernel itself.
+
+use crate::forwarding::SettlementState;
+
+/// Lifecycle state of one live occurrence holding a forward slot.
+#[derive(Copy, Clone)]
+#[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
+pub(crate) struct LiveOccurrence {
+    pub(crate) ordinal: u64,
+    pub(crate) stage: SettlementState,
+    pub(crate) fuel: u16,
+    pub(crate) attempts: u32,
+}
+
+/// Lookup key matching one forward slot state and ordinal.
+#[derive(Copy, Clone)]
+pub(crate) enum SlotKey {
+    /// Any vacant slot.
+    Vacant,
+    /// The live slot carrying `ordinal`.
+    Live(u64),
+    /// The discarded slot carrying `ordinal`.
+    Discarded(u64),
+}
 
 /// One forward slot of a route.
 #[derive(Copy, Clone)]
@@ -13,18 +37,18 @@ pub(crate) enum ForwardSlot {
     /// Free.
     Vacant,
     /// Held by a taken occurrence that is neither settled nor discarded.
-    Live(u64),
+    Live(LiveOccurrence),
     /// Held by a discarded occurrence whose storage awaits release.
     Discarded(u64),
 }
 
-fn same(slot: ForwardSlot, sought: ForwardSlot) -> bool {
+fn matches_slot(slot: ForwardSlot, sought: SlotKey) -> bool {
     match sought {
-        ForwardSlot::Vacant => matches!(slot, ForwardSlot::Vacant),
-        ForwardSlot::Live(ordinal) => {
-            matches!(slot, ForwardSlot::Live(held) if held == ordinal)
+        SlotKey::Vacant => matches!(slot, ForwardSlot::Vacant),
+        SlotKey::Live(ordinal) => {
+            matches!(slot, ForwardSlot::Live(occ) if occ.ordinal == ordinal)
         }
-        ForwardSlot::Discarded(ordinal) => {
+        SlotKey::Discarded(ordinal) => {
             matches!(slot, ForwardSlot::Discarded(held) if held == ordinal)
         }
     }
@@ -61,12 +85,12 @@ impl<const S: usize> SlotLedger<S> {
         }
     }
 
-    /// Position of the first slot equal to `sought`.
-    fn find(&self, sought: ForwardSlot) -> Option<usize> {
+    /// Position of the first slot matching `sought`.
+    fn find(&self, sought: SlotKey) -> Option<usize> {
         let mut index: usize = 0;
         while index < S {
             match self.slots.get(index) {
-                Some(slot) if same(*slot, sought) => return Some(index),
+                Some(slot) if matches_slot(*slot, sought) => return Some(index),
                 _ => {}
             }
             index = index.saturating_add(1);
@@ -74,9 +98,20 @@ impl<const S: usize> SlotLedger<S> {
         None
     }
 
-    /// Replace the first slot equal to `from` and report whether there was one.
+    /// Look up the live occurrence carrying `ordinal`, if any.
+    pub(crate) fn live(&self, ordinal: u64) -> Option<LiveOccurrence> {
+        match self.find(SlotKey::Live(ordinal)) {
+            Some(index) => match self.slots.get(index) {
+                Some(ForwardSlot::Live(occ)) => Some(*occ),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+
+    /// Replace the first slot matching `from` and report whether there was one.
     /// Without one the ledger is unchanged.
-    pub(crate) fn replace(&mut self, from: ForwardSlot, to: ForwardSlot) -> bool {
+    pub(crate) fn replace(&mut self, from: SlotKey, to: ForwardSlot) -> bool {
         match self.find(from) {
             Some(index) => match self.slots.get_mut(index) {
                 Some(slot) => {

@@ -95,72 +95,156 @@ theorem monitor_gap_eq (E : Std.Usize) (a : Array (Option Std.U32) M) :
     simpa [h] using he
   · simpa [(monitorList_iff a).mpr hn] using he
 
+theorem uri_valid_of_concrete {u : Uri} (h : u.concrete = true) : u.valid = true := by
+  unfold Uri.concrete at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.1.1.1.1
+
 open Classical in
 theorem ForwardRoute_new_eq (d : config.RouteDescriptor M E) :
-    routing.ForwardRoute.impl.new d =
-      ok (if d.queue.retention.val ≤ d.queue.capacity.val then
-            if MonitorList d.monitors then .Ok ⟨d⟩ else .Err .SparseMonitors
-          else .Err .RetentionExceedsCapacity) := by
-  unfold routing.ForwardRoute.impl.new
-  by_cases h : d.queue.retention.val ≤ d.queue.capacity.val
-  · have : ¬ d.queue.retention > d.queue.capacity := by scalar_tac
-    rw [ite_eq_right this, ite_eq_left h, monitor_gap_eq]
-    by_cases hm : MonitorList d.monitors <;> simp [hm]
+    (d.queue.retention.val > d.queue.capacity.val →
+      routing.ForwardRoute.impl.new d = ok (.Err .RetentionExceedsCapacity)) ∧
+    (d.queue.retention.val ≤ d.queue.capacity.val → ¬ MonitorList d.monitors →
+      routing.ForwardRoute.impl.new d = ok (.Err .SparseMonitors)) ∧
+    (d.queue.retention.val ≤ d.queue.capacity.val → MonitorList d.monitors →
+      ∀ bv bc, up_core.uri.UUri.impl.is_valid d.source = ok bv →
+        (bv = true → up_core.uri.UUri.impl.is_concrete d.source = ok bc) →
+        routing.ForwardRoute.impl.new d =
+          ok (if bv && bc then .Ok ⟨d⟩ else .Err .InvalidSource)) := by
+  refine ⟨fun hgt => ?_, fun hle hno => ?_, fun hle hm bv bc hv hc => ?_⟩
   · have : d.queue.retention > d.queue.capacity := by scalar_tac
-    rw [ite_eq_left this, ite_eq_right h]
+    unfold routing.ForwardRoute.impl.new
+    rw [ite_eq_left this]
+  · have : ¬ d.queue.retention > d.queue.capacity := by scalar_tac
+    unfold routing.ForwardRoute.impl.new
+    rw [ite_eq_right this, monitor_gap_eq]
+    simp [hno]
+  · have : ¬ d.queue.retention > d.queue.capacity := by scalar_tac
+    unfold routing.ForwardRoute.impl.new
+    rw [ite_eq_right this, monitor_gap_eq]
+    simp only [hm, not_true_eq_false, decide_false, Bool.false_eq_true, ite_false, bind_ok, hv]
+    cases bv
+    · simp
+    · simp only [ite_true, hc rfl, bind_ok, Bool.true_and]
+      cases bc <;> simp
 
 /-- A gap is rejected before any table operation, even without a matching route. -/
 theorem add_route_sparse {N S R : Std.Usize} (c : routing.ValidatedStreamerConfig N S R M E)
     (d : config.RouteDescriptor M E) (h : d.queue.retention.val ≤ d.queue.capacity.val)
     (hm : ¬ MonitorList d.monitors) :
     routing.ValidatedStreamerConfig.impl.add_route c d = ok (.Err .SparseMonitors, c) := by
-  simp [routing.ValidatedStreamerConfig.impl.add_route, ForwardRoute_new_eq, h, hm]
+  simp [routing.ValidatedStreamerConfig.impl.add_route, (ForwardRoute_new_eq d).2.1 h hm]
+
+/-- An invalid or wildcard source is rejected before any table operation. -/
+theorem add_route_invalid_source {N S R : Std.Usize} (c : routing.ValidatedStreamerConfig N S R M E)
+    (d : config.RouteDescriptor M E) (h : d.queue.retention.val ≤ d.queue.capacity.val)
+    (hm : MonitorList d.monitors) (bv bc : Bool)
+    (hv : up_core.uri.UUri.impl.is_valid d.source = ok bv)
+    (hc : bv = true → up_core.uri.UUri.impl.is_concrete d.source = ok bc)
+    (hbad : (bv && bc) = false) :
+    routing.ValidatedStreamerConfig.impl.add_route c d = ok (.Err .InvalidSource, c) := by
+  simp [routing.ValidatedStreamerConfig.impl.add_route,
+    (ForwardRoute_new_eq d).2.2 h hm bv bc hv hc, hbad]
 
 /-- `ForwardRoute::new` accepts exactly the descriptors whose spec route retains no more
 reservations than it has forward slots. -/
-theorem ForwardRoute_new_matched (key : Uri → Std.U64) (d : config.RouteDescriptor M E) (r : Route)
-    (hr : RouteMatches key ⟨d⟩ r) :
+theorem ForwardRoute_new_matched (d : config.RouteDescriptor M E) (r : Route)
+    (hr : RouteMatches ⟨d⟩ r) :
     routing.ForwardRoute.impl.new d =
       ok (if r.slots ≤ r.capacity then .Ok ⟨d⟩ else .Err .RetentionExceedsCapacity) := by
   have hm : MonitorList d.monitors := ⟨r.monitors, hr.monitors⟩
-  rw [ForwardRoute_new_eq, ite_eq_left hm, ← hr.slots, ← hr.capacity]
+  have hval : r.source.valid = true := uri_valid_of_concrete hr.concrete
+  have hrv : up_core.uri.UUri.impl.is_valid d.source = ok true := by
+    rw [hr.source.valid, hval]
+  have hrc : up_core.uri.UUri.impl.is_concrete d.source = ok true := by
+    rw [uuri_is_concrete_matches hr.source hval, hr.concrete]
+  by_cases hle : r.slots ≤ r.capacity
+  · rw [ite_eq_left hle]
+    have hle' : d.queue.retention.val ≤ d.queue.capacity.val := by rw [hr.slots, hr.capacity]; exact hle
+    simpa using (ForwardRoute_new_eq d).2.2 hle' hm true true hrv (fun _ => hrc)
+  · rw [ite_eq_right hle]
+    have hgt' : d.queue.retention.val > d.queue.capacity.val := by rw [hr.slots, hr.capacity]; omega
+    exact (ForwardRoute_new_eq d).1 hgt'
 
-/-- For every raw descriptor, successful validation is equivalent to the
-retention bound and existence of a spec monitor list. For matched descriptors
-the same constructor compares the spec route's own bounds. -/
+/-- For every raw descriptor, successful validation is equivalent to the retention bound,
+contiguous monitor list, and valid concrete `UUri` source. For matched descriptors the same
+constructor compares the spec route's own bounds. -/
 theorem ForwardRoute_new_refines (d : config.RouteDescriptor M E) :
     (routing.ForwardRoute.impl.new d = ok (.Ok ⟨d⟩) ↔
-      d.queue.retention.val ≤ d.queue.capacity.val ∧ MonitorList d.monitors) ∧
-    (∀ key r, RouteMatches key ⟨d⟩ r → routing.ForwardRoute.impl.new d =
+      d.queue.retention.val ≤ d.queue.capacity.val ∧ MonitorList d.monitors ∧
+      up_core.uri.UUri.impl.is_valid d.source = ok true ∧
+      up_core.uri.UUri.impl.is_concrete d.source = ok true) ∧
+    (∀ r, RouteMatches ⟨d⟩ r → routing.ForwardRoute.impl.new d =
       ok (if r.slots ≤ r.capacity then .Ok ⟨d⟩ else .Err .RetentionExceedsCapacity)) := by
-  refine ⟨?_, fun key r hr => ForwardRoute_new_matched key d r hr⟩
-  rw [ForwardRoute_new_eq]
-  split_ifs <;> simp_all
+  refine ⟨?_, fun r hr => ForwardRoute_new_matched d r hr⟩
+  constructor
+  · intro h
+    have bind_ok_ex : ∀ {α β : Type} {m : Result α} {f : α → Result β} {y : β},
+        (m >>= f) = ok y → ∃ x, m = ok x ∧ f x = ok y := by
+      intro α β m f y
+      refine Result.cases (motive := fun m => (m >>= f) = ok y → ∃ x, m = ok x ∧ f x = ok y) m
+        (fun x hx => ⟨x, rfl, by simpa using hx⟩)
+        (fun i k h => by
+          have hw : WP.spec (vis i k >>= f) (· = y) := by rw [h]; simp
+          simp at hw)
+        (fun h => by
+          have hw : WP.spec (div >>= f) (· = y) := by rw [h]; simp
+          simp at hw)
+    by_cases hle : d.queue.retention.val ≤ d.queue.capacity.val
+    · by_cases hm : MonitorList d.monitors
+      · have hngt : ¬ d.queue.retention > d.queue.capacity := by scalar_tac
+        unfold routing.ForwardRoute.impl.new at h
+        rw [ite_eq_right hngt, monitor_gap_eq] at h
+        simp only [hm, not_true_eq_false, decide_false, Bool.false_eq_true, ite_false, bind_ok] at h
+        obtain ⟨bv, hv, h1⟩ := bind_ok_ex h
+        cases bv with
+        | false => simp at h1
+        | true =>
+          simp only [ite_true] at h1
+          obtain ⟨bc, hc, h2⟩ := bind_ok_ex h1
+          cases bc with
+          | false => simp at h2
+          | true => exact ⟨hle, hm, hv, hc⟩
+      · rw [(ForwardRoute_new_eq d).2.1 hle hm] at h; simp at h
+    · rw [(ForwardRoute_new_eq d).1 (by omega)] at h; simp at h
+  · rintro ⟨hle, hm, hv, hc⟩
+    simpa using (ForwardRoute_new_eq d).2.2 hle hm true true hv (fun _ => hc)
 
-theorem ForwardRoute_id_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) : ∃ v, routing.ForwardRoute.impl.id ρ = ok v ∧ v.val = r.id :=
+theorem ForwardRoute_id_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) : ∃ v, routing.ForwardRoute.impl.id ρ = ok v ∧ v.val = r.id :=
   ⟨_, rfl, hr.id⟩
 
-theorem ForwardRoute_retries_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) :
+theorem ForwardRoute_source_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) :
+    ∃ u, routing.ForwardRoute.impl.source ρ = ok u ∧ UriMatches u r.source :=
+  ⟨_, rfl, hr.source⟩
+
+theorem ForwardRoute_loan_access_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) :
+    ∃ a, routing.ForwardRoute.impl.loan_access ρ = ok a ∧ absAccess a = r.nativePath :=
+  ⟨_, rfl, hr.access⟩
+
+theorem ForwardRoute_declared_native_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) :
+    ∃ d, routing.ForwardRoute.impl.declared_native ρ = ok d ∧
+      (d.map absNativeIdentity).toList = r.declaredNative :=
+  ⟨_, rfl, hr.declaredNative.symm⟩
+
+theorem ForwardRoute_retries_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) :
     ∃ v, routing.ForwardRoute.impl.retries ρ = ok v ∧ v.val = r.retries := ⟨_, rfl, hr.retries⟩
 
-theorem ForwardRoute_reserves_spec (key : Uri → Std.U64)
-    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
-    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
-    (hk : key f.source = key r.source → f.source = r.source) :
+theorem ForwardRoute_reserves_spec
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches r f c) :
     routing.ForwardRoute.impl.reserves ρ c = ok (reserves r f) := by
   unfold routing.ForwardRoute.impl.reserves reserves
-  simp only [carrier.OpaqueCarrier.impl.source, bind_ok, hc.source, hr.source]
-  congr 1
-  by_cases h : f.source = r.source
-  · simp [h]
-  · have : key f.source ≠ key r.source := fun e => h (hk e)
-    simp [h, this]
+  simp only [carrier.OpaqueCarrier.impl.source, bind_ok, uuri_eq_spec hc.source hr.source]
+  rfl
 
 theorem ForwardRoute_reserves_eq (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
-    routing.ForwardRoute.impl.reserves ρ c = ok (decide (c.header.source = ρ.descriptor.source)) := by
-  simp [routing.ForwardRoute.impl.reserves, carrier.OpaqueCarrier.impl.source]
+    routing.ForwardRoute.impl.reserves ρ c = ok (uuriEqModel c.header.source ρ.descriptor.source) := by
+  simp [routing.ForwardRoute.impl.reserves, carrier.OpaqueCarrier.impl.source, uuri_eq_eq]
 
 /-! ## Encoding filter -/
 
@@ -205,8 +289,8 @@ theorem mem_map_toU16 (l : List Std.U16) (e : Std.U16) : toU16 e ∈ l.map toU16
   exact ⟨fun ⟨a, ha, h⟩ => (toU16_inj a e).mp h ▸ ha, fun h => ⟨e, h, rfl⟩⟩
 
 /-- `accepts` decides the encodings the spec route admits (`Route.encoding`). -/
-theorem EncodingFilter_accepts_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (x : config.EncodingFilter E)
+theorem EncodingFilter_accepts_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (x : config.EncodingFilter E)
     (hx : ρ.descriptor.payload.encoding_filter = some x) (e : Std.U16) :
     ∃ b, config.EncodingFilter.impl.accepts x e = ok b ∧
       ∃ admitted, r.encoding = some (x.filter.val, admitted) ∧ (b = true ↔ toU16 e ∈ admitted) := by
@@ -286,8 +370,8 @@ theorem check_body_eq (ρ : routing.ForwardRoute M E) (b : carrier.CarrierBody) 
             · simp [hdn, hin]
           · simp [hdn]
 
-theorem ForwardRoute_check_body_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (b : carrier.CarrierBody) (p : Payload) (hb : BodyMatches b p) :
+theorem ForwardRoute_check_body_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (b : carrier.CarrierBody) (p : Payload) (hb : BodyMatches b p) :
     ∃ o, routing.ForwardRoute.impl.check_body ρ b = ok o ∧
       refusalOf o =
         match r.ingressNative, r.egressNative with
@@ -384,14 +468,14 @@ theorem header_width_eq (c : carrier.OpaqueCarrier) :
 /-- Model of `check_limits`. -/
 def limitsModel (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
     core.result.Result Unit forwarding.ForwardError :=
-  let reserved := decide (c.header.source = ρ.descriptor.source)
+  let reserved := uuriEqModel c.header.source ρ.descriptor.source
   if reserved ∧ ρ.descriptor.limits.envelope_fields.val < (widthModel c).val then
     .Err .EnvelopeUnrepresentable
   else if reserved = false then .Err .Unreserved
-  else if isValid c.header.envelope = false ∨
+  else if c.header.envelope_valid = false ∨
       ρ.descriptor.limits.envelope_fields.val < c.header.fields.val
   then .Err .EnvelopeUnrepresentable
-  else if (reusesModel c || soundConversion c) = false then .Err .MetadataUnsupported
+  else if supportedModel c = false then .Err .MetadataUnsupported
   else match checkBodyModel ρ c.payload with
     | .Err e => .Err e
     | .Ok _ =>
@@ -407,40 +491,39 @@ theorem limits_eq (ρ : routing.ForwardRoute M E) (c : carrier.OpaqueCarrier) :
     metadata_supported_eq, carrier.OpaqueCarrier.impl.body, check_body_eq, CarrierBody_size_eq,
     token_length_eq, bind_ok, gt_iff_lt, UScalar.lt_equiv]
   generalize checkBodyModel ρ c.payload = cb
-  by_cases hs : c.header.source = ρ.descriptor.source
-  · simp only [hs, decide_true, ite_true, true_and, Bool.true_eq_false, ite_false]
+  cases hs : uuriEqModel c.header.source ρ.descriptor.source
+  · simp
+  · simp only [ite_true, true_and, Bool.true_eq_false, ite_false]
     by_cases h1 : ρ.descriptor.limits.envelope_fields.val < (widthModel c).val
     · simp only [h1, ite_true]
     · simp only [h1, ite_false]
-      cases hv : isValid c.header.envelope
+      cases hv : c.header.envelope_valid
       · simp
       · simp only [ite_true, Bool.true_eq_false, false_or]
         by_cases h2 : ρ.descriptor.limits.envelope_fields.val < c.header.fields.val
         · simp only [h2, ite_true]
         · simp only [h2, ite_false]
-          cases hm : (reusesModel c || soundConversion c)
+          cases hm : supportedModel c
           · simp
           · simp only [ite_true, Bool.true_eq_false, ite_false]
             cases cb with
             | Ok _ => dsimp only; split_ifs <;> rfl
             | Err _ => rfl
-  · simp [hs]
 
-theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
-    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
-    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
-    (hk : key f.source = key r.source → f.source = r.source) :
+theorem ForwardRoute_check_limits_spec
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches r f c) :
     ∃ o, routing.ForwardRoute.impl.check_limits ρ c = ok o ∧
       refusalOf o =
         match r.ingressNative, r.egressNative with
         | some ingressId, some egressId => limitsNative r r.declaredNative ingressId egressId f
         | _, _ => limitsNative r [] ⟨0, 0, 0⟩ ⟨0, 0, 0⟩ f := by
   refine ⟨_, limits_eq ρ c, ?_⟩
-  obtain ⟨w, hw, hwv⟩ := OpaqueCarrier_header_width_spec key r f c hc
+  obtain ⟨w, hw, hwv⟩ := OpaqueCarrier_header_width_spec r f c hc
   rw [header_width_eq] at hw
   simp only [Result.ok.injEq] at hw
   subst hw
-  obtain ⟨cb, hcb, hcbr⟩ := ForwardRoute_check_body_spec key ρ r hr c.payload f.payload hc.body
+  obtain ⟨cb, hcb, hcbr⟩ := ForwardRoute_check_body_spec ρ r hr c.payload f.payload hc.body
   rw [check_body_eq] at hcb
   simp only [Result.ok.injEq] at hcb
   subst hcb
@@ -448,10 +531,10 @@ theorem ForwardRoute_check_limits_spec (key : Uri → Std.U64)
   rw [CarrierBody_size_eq] at hsz
   simp only [Result.ok.injEq] at hsz
   subst hsz
-  have hres := ForwardRoute_reserves_spec key ρ r hr f c hc hk
+  have hres := ForwardRoute_reserves_spec ρ r hr f c hc
   rw [ForwardRoute_reserves_eq] at hres
   simp only [Result.ok.injEq] at hres
-  have hmeta := metadata_supported_refines key r f c hc
+  have hmeta := metadata_supported_refines r f c hc
   have hstep : ∀ declared (ing eg : NativeIdentity),
       refusalOf (checkBodyModel ρ c.payload) = checkNative r declared ing eg f.payload →
       refusalOf (limitsModel ρ c) = limitsNative r declared ing eg f := by
@@ -491,15 +574,31 @@ theorem limitsNative_none_metadata (r : Route) (declared : List NativeIdentity)
   unfold limitsNative limitsNativeUnder at h
   split_ifs at h <;> simp_all
 
-theorem ForwardRoute_check_frame_spec (key : Uri → Std.U64)
-    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
-    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
-    (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
+theorem routeRefusal_none_metadata (r : Route) (closed : Bool) (wall : Option Nat) (f : Frame)
+    (h : routeRefusal r closed wall f = none) : metadataOK r.semantics r f = true := by
+  have hmeta : ∀ declared (ing eg : NativeIdentity),
+      refusalNative r declared ing eg closed wall f = none →
+      metadataOK r.semantics r f = true := by
+    intro declared ing eg href
+    unfold refusalNative at href
+    split at href
+    · cases href
+    · split at href
+      · cases href
+      · exact limitsNative_none_metadata r declared ing eg f href
+  unfold routeRefusal at h
+  cases hi : r.ingressNative <;> cases he : r.egressNative <;>
+    simp only [hi, he] at h
+  all_goals exact hmeta _ _ _ h
+
+theorem ForwardRoute_check_frame_spec
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches r f c) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ o, routing.ForwardRoute.impl.check_frame ρ c gate wall = ok o ∧
       refusalOf o = routeRefusal r (isClosed gate) (wall.map (·.val)) f := by
-  have hx := expiry_refines key r f c hc wall
-  obtain ⟨lo, hlo, hlor⟩ := ForwardRoute_check_limits_spec key ρ r hr f c hc hk
+  have hx := expiry_refines r f c hc wall
+  obtain ⟨lo, hlo, hlor⟩ := ForwardRoute_check_limits_spec ρ r hr f c hc
   unfold routeRefusal refusalNative routing.ForwardRoute.impl.check_frame
   rw [← hx, expiry_eq]
   rcases expiryModel c wall with _ | e
@@ -516,38 +615,24 @@ theorem ForwardRoute_check_frame_spec (key : Uri → Std.U64)
 
 /-- Admission returns the checked placement exactly when the spec refuses nothing, and the
 placement is the spec transfer plan; otherwise it returns the spec refusal cause. -/
-theorem ForwardRoute_admit_spec (key : Uri → Std.U64)
-    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) (f : Frame)
-    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c)
-    (hk : key f.source = key r.source → f.source = r.source) (gate : routing.RouteGate)
+theorem ForwardRoute_admit_spec
+    (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches ρ r) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches r f c) (gate : routing.RouteGate)
     (wall : Option Std.U64) :
     ∃ v, routing.ForwardRoute.impl.admit ρ c gate wall = ok v ∧
       match v, routeRefusal r (isClosed gate) (wall.map (·.val)) f with
       | .Ok p, none => PlacementMatches p (transfer r f)
       | .Err e, some why => absCause e = why
       | _, _ => False := by
-  obtain ⟨o, ho, hor⟩ := ForwardRoute_check_frame_spec key ρ r hr f c hc hk gate wall
+  obtain ⟨o, ho, hor⟩ := ForwardRoute_check_frame_spec ρ r hr f c hc gate wall
   unfold routing.ForwardRoute.impl.admit
   rw [ho, ← hor]
   rcases o with u | e
   · refine ⟨.Ok (placementModel c ρ.descriptor.path.egress ρ.descriptor.path.loan_access
       ρ.descriptor.path.output_layout), by simp [placement_eq], ?_⟩
     simp only [refusalOf] at hor ⊢
-    apply placement_refines key r f c hc _ _ _ hr.egress hr.access hr.outputLayout
-    have hmeta : ∀ declared (ing eg : NativeIdentity),
-        refusalNative r declared ing eg (isClosed gate) (wall.map (·.val)) f = none →
-        metadataOK r.semantics r f = true := by
-      intro declared ing eg href
-      unfold refusalNative at href
-      split at href
-      · cases href
-      · split at href
-        · cases href
-        · exact limitsNative_none_metadata r declared ing eg f href
-    unfold routeRefusal at hor
-    cases hi : r.ingressNative <;> cases he : r.egressNative <;>
-      simp only [hi, he] at hor
-    all_goals exact hmeta _ _ _ hor.symm
+    exact placement_refines r f c hc _ _ _ hr.egress hr.access hr.outputLayout
+      (routeRefusal_none_metadata r (isClosed gate) (wall.map (·.val)) f hor.symm)
   · exact ⟨.Err e, by simp, rfl⟩
 
 /-! ## Declared closures -/
@@ -570,8 +655,8 @@ theorem declares_eq (ρ : routing.ForwardRoute M E) (cl : routing.RouteClosure) 
     · simp
     · by_cases h : d = c <;> simp [h]
 
-theorem ForwardRoute_declares_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (cl : routing.RouteClosure) :
+theorem ForwardRoute_declares_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (cl : routing.RouteClosure) :
     routing.ForwardRoute.impl.declares ρ cl = ok (declared r (absClosure cl)) := by
   rw [declares_eq]
   cases cl with

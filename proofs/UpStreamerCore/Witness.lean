@@ -2,15 +2,16 @@
 import UpStreamerCore.Proofs.Instances
 
 /-!
-# Non-vacuity witnesses (A01)
+# Non-vacuity witnesses
 
-Every top-level A01 refinement theorem is applied here to concrete values. The
+Every top-level refinement theorem is applied here to concrete values. The
 fixture is one publish frame on one validated slot-to-slot route: `frame` (UUIDv7 created at
-1000 ms, time to live 50 ms, three serialized bytes) is described by the carrier `described`, and
-`fwdRoute` (built from `descriptor`) describes the spec `route`. `carrier_matches`,
-`route_matches`, `lane1_matches` and `kernel1_matches` prove those relations, so the premises of
-every registered A01 refinement are inhabited. The capacities are two routes,
-five forward slots, three reservations, one monitor and one filtered encoding.
+1000 ms, time to live 50 ms, three serialized bytes on concrete local topic `//1/1/8001`) is
+described by the carrier `described`, and `fwdRoute` (built from `descriptor`) describes the
+spec `route`. `rustSrc_matches`, `carrier_matches`, `route_matches`, `lane1_matches` and
+`kernel1_matches` prove those relations, so the premises of every registered refinement are
+inhabited. The capacities are two routes, five forward slots, three reservations, one monitor
+and one filtered encoding.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -19,15 +20,68 @@ open UpStreamerCore UpStreamerCoreProofs
 
 namespace UpStreamerCore.Witness
 
-/-- Concrete publish topic `//veh/1/1/8001`. -/
-def src : Uri := { host := "veh", service := 1, instanceId := 1, major := 1, resource := 0x8001 }
+/-- Concrete local publish topic `/1/1/8001` (instance 1, service 1, major 1, resource 0x8001). -/
+def src : Uri := { host := "", service := 1, instanceId := 1, major := 1, resource := 0x8001 }
 
-/-- A second concrete topic, `//veh/2/1/8001`, for the two-route deployment. -/
-def src2 : Uri := { host := "veh", service := 2, instanceId := 1, major := 1, resource := 0x8001 }
+/-- A second concrete local topic `/2/1/8001` for the two-route deployment. -/
+def src2 : Uri := { host := "", service := 2, instanceId := 1, major := 1, resource := 0x8001 }
 
-/-- Binding key of reserved addresses: `src` is 5, every other address 6. It is exact on every
-pair of addresses the fixture compares. -/
-def key : Uri → Std.U64 := fun u => if u = src then 5#u64 else 6#u64
+/-- Empty local `AuthorityName` (0 bytes). -/
+def emptyAuth : up_core.uri.AuthorityName :=
+  { octets := Array.repeat 128#usize 0#u8, byte_len := 0#u8 }
+
+/-- Rust `UUri` matching `src` (`packed = 1 * 65536 + 1 = 65537`). -/
+def rustSrc : up_core.uri.UUri :=
+  { authority_field := emptyAuth, entity_field := ⟨65537#u32⟩,
+    major_field := 1#u8, resource_field := 32769#u16 }
+
+/-- Rust `UUri` matching `src2` (`packed = 1 * 65536 + 2 = 65538`). -/
+def rustSrc2 : up_core.uri.UUri :=
+  { authority_field := emptyAuth, entity_field := ⟨65538#u32⟩,
+    major_field := 1#u8, resource_field := 32769#u16 }
+
+theorem cast_zero_u8_usize : UScalar.cast UScalarTy.Usize 0#u8 = 0#usize :=
+  UScalar.eq_of_val_eq (by
+    rw [UScalar.cast_val_mod_pow_greater_numBits_eq _ _ (by
+      cases System.Platform.numBits_eq <;> simp_all [UScalarTy.numBits])]; rfl)
+
+theorem emptyAuth_valid : up_core.uri.authority.AuthorityName.impl.is_valid emptyAuth = ok true := by
+  unfold up_core.uri.authority.AuthorityName.impl.is_valid
+  simp [emptyAuth, cast_zero_u8_usize, lift, global_simps]
+
+theorem rustSrc_valid : up_core.uri.UUri.impl.is_valid rustSrc = ok true := by
+  unfold up_core.uri.UUri.impl.is_valid up_core.uri.EntityId.impl.is_valid
+  obtain ⟨v, hv, hvv⟩ := entity_instance_id_eq rustSrc.entity_field
+  have h1 : v.val = 1 := by simpa [rustSrc] using hvv
+  have hne : v ≠ 0#u16 := fun h => by rw [h] at h1; cases h1
+  rw [hv]
+  simp [rustSrc, emptyAuth_valid, hne]
+
+theorem rustSrc2_valid : up_core.uri.UUri.impl.is_valid rustSrc2 = ok true := by
+  unfold up_core.uri.UUri.impl.is_valid up_core.uri.EntityId.impl.is_valid
+  obtain ⟨v, hv, hvv⟩ := entity_instance_id_eq rustSrc2.entity_field
+  have h1 : v.val = 1 := by simpa [rustSrc2] using hvv
+  have hne : v ≠ 0#u16 := fun h => by rw [h] at h1; cases h1
+  rw [hv]
+  simp [rustSrc2, emptyAuth_valid, hne]
+
+theorem rustSrc_matches : UriMatches rustSrc src where
+  hostLen := rfl
+  hostLenLe := by decide
+  hostBytes := fun i hi => by simp [src] at hi
+  entity := rfl
+  major := rfl
+  resource := rfl
+  valid := rustSrc_valid
+
+theorem rustSrc2_matches : UriMatches rustSrc2 src2 where
+  hostLen := rfl
+  hostLenLe := by decide
+  hostBytes := fun i hi => by simp [src2] at hi
+  entity := rfl
+  major := rfl
+  resource := rfl
+  valid := rustSrc2_valid
 
 /-- UUIDv7 created at 1000 ms (version nibble 7, RFC variant). -/
 def uuid : Id := { high := 65564672, low := 0x8000000000000000 }
@@ -60,7 +114,7 @@ def filter6 : config.EncodingFilter 1#usize :=
 
 /-- The Rust descriptor of `route`. -/
 def descriptor : config.RouteDescriptor 1#usize 1#usize :=
-  { id := 1#u32, source := 5#u64
+  { id := 1#u32, source := rustSrc
     path :=
       { ingress := .Slot, egress := .Slot, ingress_native := some rustNativeId,
         egress_native := some rustNativeId, loan_access := .Held, output_layout := 0#u32 }
@@ -79,9 +133,9 @@ theorem monitors_match (m : Nat) :
   · rfl
   · simp [route, descriptor]
 
-theorem route_matches : RouteMatches key fwdRoute route where
+theorem route_matches : RouteMatches fwdRoute route where
   id := rfl
-  source := rfl
+  source := rustSrc_matches
   concrete := by decide
   ingress := rfl
   egress := rfl
@@ -108,25 +162,90 @@ def rustId : up_core.uuid.UUID :=
   { bytes := Array.make 16#usize [0#u8, 0#u8, 0#u8, 0#u8, 3#u8, 232#u8, 112#u8, 0#u8,
       128#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8, 0#u8] }
 
+/-- Borrowed `UAttributesRef` of `frame` for `OpaqueCarrier::from_ingress`. -/
+def rustAttrs : up_core.attributes.header.UAttributesRef :=
+  { kind := some .Publish, id := some rustId, source := some rustSrc, sink := none,
+    priority := 4#i32, ttl := 50#u32, permission_level := none, token := none,
+    request_id := none, commstatus := none, traceparent := none, encoding := some 1#u16 }
+
+/-- Per-arrival lease evidence with backing extent 16 B, initialized 8 B (forwarded length 3 B). -/
+def rustLease : up_core.frame.LeaseEvidence :=
+  { payload_base := 64#usize, payload_align := 64#u32, extent := 16#u32,
+    initialized_len := 8#u32, generation := 1#u64, access_class := .Held }
+
+theorem rustAttrs_validate :
+    up_core.attributes.validate.UAttributesRef.impl.validate rustAttrs true = ok (.Ok ()) := by
+  have hval : up_core.uri.UUri.impl.validate rustSrc = ok (.Ok ()) := by
+    unfold up_core.uri.UUri.impl.validate up_core.uri.EntityId.impl.is_valid
+    obtain ⟨v, hv1, hvv⟩ := entity_instance_id_eq rustSrc.entity_field
+    have h1 : v.val = 1 := by simpa [rustSrc] using hvv
+    have hne : v ≠ 0#u16 := fun h => by rw [h] at h1; cases h1
+    rw [hv1]
+    simp only [rustSrc, emptyAuth_valid, bind_ok, ite_true, hne, bne_iff_ne, ne_eq, not_false_eq_true]
+    have hbl : emptyAuth.byte_len = 0#u8 := rfl
+    rw [hbl, cast_zero_u8_usize]
+    simp [lift, global_simps]
+  have hconc : up_core.uri.UUri.impl.is_concrete rustSrc = ok true := by
+    rw [uuri_is_concrete_matches rustSrc_matches rfl]; rfl
+  have hid : up_core.uuid.UUID.impl.is_uprotocol rustId = ok true := by
+    rw [uuid_is_uprotocol_eq]; rfl
+  unfold up_core.attributes.validate.UAttributesRef.impl.validate
+    up_core.attributes.validate.UAttributesRef.impl.validate_with
+    up_core.attributes.validate.UAttributesRef.impl.check_priority
+    up_core.attributes.kind.is_known_priority
+    up_core.attributes.validate.UAttributesRef.impl.check_shape
+    up_core.attributes.validate.source_role
+    up_core.attributes.validate.UAttributesRef.impl.check_source
+    up_core.attributes.endpoint.check_endpoint
+    up_core.attributes.endpoint.check_role
+    up_core.uri.UUri.impl.is_event
+    up_core.attributes.validate.UAttributesRef.impl.check_kind_sink
+    up_core.attributes.validate.UAttributesRef.impl.check_authority_sink
+    up_core.attributes.validate.UAttributesRef.impl.check_event_fields
+    up_core.attributes.validate.UAttributesRef.impl.check_no_reply_fields
+    up_core.attributes.validate.UAttributesRef.impl.check_no_credentials
+    up_core.attributes.validate.UAttributesRef.impl.check_id
+    up_core.attributes.validate.UAttributesRef.impl.check_traceparent
+    up_core.attributes.validate.UAttributesRef.impl.check_encoding
+  simp only [rustAttrs, hval, hconc, hid, bind_ok, ite_true]
+  simp [rustSrc]
+
+theorem ingress_inputs_match :
+    IngressInputsMatch rustAttrs (some 3#u32) none rustLease frame where
+  id := ⟨rustId, rfl, by decide, by decide⟩
+  source := ⟨rustSrc, rfl, rustSrc_matches⟩
+  ttl := rfl
+  sinkPresent := rfl
+  tokenPresent := rfl
+  tokenLen := rfl
+  reqidPresent := rfl
+  statusPresent := rfl
+  permPresent := rfl
+  tracePresent := rfl
+  validateOk := ⟨.Ok (), by simpa using rustAttrs_validate, by decide⟩
+  payloadMatch := ⟨3#u32, rfl, rfl, rfl, rfl⟩
+
 /-- Header facts of `frame`. -/
 def header : carrier.CarrierHeader :=
-  { source := 5#u64, id := rustId, ttl_ms := 50#u32, envelope := .Valid,
+  { source := rustSrc, id := rustId, ttl_ms := 50#u32, envelope_valid := true,
     fields := 6#u8, token_length := 0#u32 }
 
 /-- Payload description of `frame`. -/
 def body : carrier.CarrierBody := .Serialized 1#u16 3#u64
 
-/-- Metadata evidence of `frame` on `route` (default semantics report every placement as a
+/-- Checked metadata evidence of `frame` on `route` (default semantics report every placement as a
 covered-input change). -/
 def evidence : carrier.MetadataEvidence :=
-  { reuse := .Eligible, raw_decoding := .Exact, raw_coverage := .Changed, conversion := .Absent,
-    declared_change := .Unchanged, claim := .Unclaimed, layout := 0#u32 }
+  { mode := .Reused .Changed, claim := .Unclaimed, layout := 0#u32 }
+
+theorem evidence_matches : MetadataMatches route frame evidence :=
+  .reused .Changed .Unclaimed 0#u32 rfl rfl rfl rfl
 
 /-- The carrier describing `frame`. -/
 def described : carrier.OpaqueCarrier := ⟨header, body, evidence⟩
 
-theorem carrier_matches : CarrierMatches key route frame described where
-  source := rfl
+theorem carrier_matches : CarrierMatches route frame described where
+  source := rustSrc_matches
   high := by decide
   low := by decide
   idValid := by decide
@@ -135,23 +254,17 @@ theorem carrier_matches : CarrierMatches key route frame described where
   fields := by decide
   token := rfl
   body := .serialized _ _ _ rfl
-  reuse := rfl
-  rawExact := by decide
-  rawChanged := rfl
-  conversion := .absent
-  declared := rfl
-  claim := rfl
-  layout := rfl
+  evidence := evidence_matches
 
 /-- A second spec route on `src2`, identity 2. -/
 def route2 : Route := { route with id := 2, source := src2 }
 
 /-- The Rust descriptor of `route2`. -/
 def descriptor2 : config.RouteDescriptor 1#usize 1#usize :=
-  { descriptor with id := 2#u32, source := 6#u64 }
+  { descriptor with id := 2#u32, source := rustSrc2 }
 
-theorem route2_matches : RouteMatches key ⟨descriptor2⟩ route2 :=
-  { route_matches with id := rfl, source := rfl, concrete := by decide }
+theorem route2_matches : RouteMatches ⟨descriptor2⟩ route2 :=
+  { route_matches with id := rfl, source := rustSrc2_matches, concrete := by decide }
 
 /-- One parked reservation (ordinal 0) holding `described`, retention 2 of 3. -/
 def queue1 : queue.ForwardQueue 3#usize :=
@@ -160,6 +273,12 @@ def queue1 : queue.ForwardQueue 3#usize :=
 
 /-- The parked ticket of ordinal 0. -/
 def ticket : Ticket := { frame := frame, fuel := 1, stage := .parked, carrier := transfer route frame }
+
+/-- Live slot record matching `ticket` at ordinal 0. -/
+def live0 : slots.LiveOccurrence := ⟨0#u64, .Parked, 1#u16, 0#u32⟩
+
+/-- Live slot record matching `ticket` at ordinal 1. -/
+def live1 : slots.LiveOccurrence := ⟨1#u64, .Parked, 1#u16, 0#u32⟩
 
 /-- The journal entry of ordinal 1, discarded as expired. -/
 def expired : Loss := { route := 1, cause := .expired, counted := .worker, rpc := none }
@@ -211,13 +330,17 @@ theorem watch_matches : WatchMatches watch 0 1 pool := ⟨rfl, rfl⟩
 def noLosses : forwarding.LossCounters :=
   { failedAtMax with failed := ⟨0#u32, false⟩ }
 
+theorem ticket_faithful : faithfulUnder route.semantics route ticket.frame ticket.carrier = true :=
+  faithful_transfer route frame rfl
+
 /-- The lane of `route` in `state1`. -/
 def lane1 : routing.RouteLane 5#usize 3#usize 1#usize 1#usize :=
-  { route := fwdRoute, reservations := queue1, closure := none, losses := { noLosses with expired := ⟨1#u32, false⟩ },
-    slots := ⟨Array.make 5#usize [.Discarded 1#u64, .Live 0#u64, .Vacant, .Vacant, .Vacant]⟩
+  { route := fwdRoute, reservations := queue1, closure := none,
+    losses := { noLosses with expired := ⟨1#u32, false⟩ },
+    slots := ⟨Array.make 5#usize [.Discarded 1#u64, .Live live0, .Vacant, .Vacant, .Vacant]⟩
     next := 2#u64, internal_fault := false }
 
-theorem lane1_matches : LaneMatches key lane1 route state1 where
+theorem lane1_matches : LaneMatches lane1 route state1 where
   route := route_matches
   storage := by decide
   next := rfl
@@ -247,6 +370,20 @@ theorem lane1_matches : LaneMatches key lane1 route state1 where
     simp only [List.mem_singleton] at he
     subst he
     exact ⟨ticket, rfl, rfl, carrier_matches⟩
+  liveTickets := fun occ h => by
+    change slots.ForwardSlot.Live occ ∈ [.Discarded 1#u64, .Live live0, .Vacant, .Vacant, .Vacant] at h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with h | h | h | h | h <;> cases h
+    exact ⟨ticket, rfl, rfl, rfl, rfl⟩
+  txFresh := fun _ _ => rfl
+  parkedOwned := fun i t hp _ => by
+    by_cases h : i = 0
+    · subst h; exact List.mem_cons_self
+    · simp [state1, h] at hp
+  faithful := fun i t hp => by
+    by_cases h : i = 0
+    · subst h; simp only [state1, ite_true, Option.some.injEq] at hp; subst hp; exact ticket_faithful
+    · simp [state1, h] at hp
   gate := rfl
   filter := rfl
   losses := by
@@ -263,10 +400,9 @@ theorem lane1_matches : LaneMatches key lane1 route state1 where
       simp [hg]; rfl
   noFault := rfl
 
-
 /-- Replacing only the counts, keeping the right filter, cannot satisfy the relation. -/
 theorem wrong_counts_rejected :
-    ¬ LaneMatches key { lane1 with losses := failedAtMax } route state1 := by
+    ¬ LaneMatches { lane1 with losses := failedAtMax } route state1 := by
   intro h
   have he := congrArg Tally.count (h.losses .Expired)
   change (0 : UInt32) = 1 at he
@@ -279,7 +415,7 @@ def kernel1 : routing.UStreamerKernel 2#usize 5#usize 3#usize 1#usize 1#usize :=
 /-- Its spec Streamer. -/
 def streamer1 : Streamer := { routes := [(route, state1)] }
 
-theorem kernel1_matches : KernelMatches key kernel1 streamer1 :=
+theorem kernel1_matches : KernelMatches kernel1 streamer1 :=
   ⟨⟨.cons lane1_matches .nil, by simp [streamer1], by simp [streamer1]⟩,
     by simp [kernel1, streamer1, absTally, forwarding.ZERO_TALLY, Streamer.unreservedReport, Tally.ofOrdinal]⟩
 
@@ -288,7 +424,7 @@ def config0 : routing.ValidatedStreamerConfig 2#usize 5#usize 3#usize 1#usize 1#
   { table := ⟨Array.make 2#usize [none, none]⟩ }
 
 theorem config0_matches :
-    TableMatches key config0.table (([] : List Route).map fun r => (r, ({} : State))) :=
+    TableMatches config0.table (([] : List Route).map fun r => (r, ({} : State))) :=
   ⟨.nil, by simp, by simp⟩
 
 theorem streamer1_routes {P : Route × State → Prop} (h : P (route, state1)) :
@@ -313,69 +449,87 @@ theorem CarrierBody_is_present_w :
     type_of% (CarrierBody_is_present_spec body frame.payload carrier_matches.body) :=
   CarrierBody_is_present_spec body frame.payload carrier_matches.body
 
-theorem OpaqueCarrier_new_w :
-    type_of% (OpaqueCarrier_new_spec frame header body evidence (by decide) (by decide) (by decide)) :=
-  OpaqueCarrier_new_spec frame header body evidence (by decide) (by decide) (by decide)
+theorem MetadataEvidence_reused_w :
+    type_of% (MetadataEvidence_reused_spec route frame 0#u32 .Changed .Unclaimed rfl rfl rfl rfl) :=
+  MetadataEvidence_reused_spec route frame 0#u32 .Changed .Unclaimed rfl rfl rfl rfl
+
+theorem OpaqueCarrier_from_ingress_w :
+    type_of% (OpaqueCarrier_from_ingress_spec route frame rustAttrs rustSrc rustSrc_matches
+      (some 3#u32) none rustLease evidence ingress_inputs_match evidence_matches) :=
+  OpaqueCarrier_from_ingress_spec route frame rustAttrs rustSrc rustSrc_matches
+    (some 3#u32) none rustLease evidence ingress_inputs_match evidence_matches
 
 theorem OpaqueCarrier_source_w :
-    type_of% (OpaqueCarrier_source_spec key route frame described carrier_matches) :=
-  OpaqueCarrier_source_spec key route frame described carrier_matches
+    type_of% (OpaqueCarrier_source_spec route frame described carrier_matches) :=
+  OpaqueCarrier_source_spec route frame described carrier_matches
 
 theorem OpaqueCarrier_body_w :
-    type_of% (OpaqueCarrier_body_spec key route frame described carrier_matches) :=
-  OpaqueCarrier_body_spec key route frame described carrier_matches
+    type_of% (OpaqueCarrier_body_spec route frame described carrier_matches) :=
+  OpaqueCarrier_body_spec route frame described carrier_matches
 
 theorem OpaqueCarrier_created_ms_w :
-    type_of% (OpaqueCarrier_created_ms_spec key route frame described carrier_matches) :=
-  OpaqueCarrier_created_ms_spec key route frame described carrier_matches
+    type_of% (OpaqueCarrier_created_ms_spec route frame described carrier_matches) :=
+  OpaqueCarrier_created_ms_spec route frame described carrier_matches
 
 theorem OpaqueCarrier_header_width_w :
-    type_of% (OpaqueCarrier_header_width_spec key route frame described carrier_matches) :=
-  OpaqueCarrier_header_width_spec key route frame described carrier_matches
+    type_of% (OpaqueCarrier_header_width_spec route frame described carrier_matches) :=
+  OpaqueCarrier_header_width_spec route frame described carrier_matches
 
 theorem OpaqueCarrier_check_expiry_w :
-    type_of% (OpaqueCarrier_check_expiry_spec key route frame described carrier_matches (some 1051#u64)) :=
-  OpaqueCarrier_check_expiry_spec key route frame described carrier_matches (some 1051#u64)
+    type_of% (OpaqueCarrier_check_expiry_spec route frame described carrier_matches (some 1051#u64)) :=
+  OpaqueCarrier_check_expiry_spec route frame described carrier_matches (some 1051#u64)
 
 theorem EncodingFilter_accepts_w :
-    type_of% (EncodingFilter_accepts_spec key fwdRoute route route_matches filter6 rfl 1#u16) :=
-  EncodingFilter_accepts_spec key fwdRoute route route_matches filter6 rfl 1#u16
+    type_of% (EncodingFilter_accepts_spec fwdRoute route route_matches filter6 rfl 1#u16) :=
+  EncodingFilter_accepts_spec fwdRoute route route_matches filter6 rfl 1#u16
 
 theorem ForwardRoute_new_w :
     type_of% (ForwardRoute_new_refines descriptor) :=
   ForwardRoute_new_refines descriptor
 
 theorem ForwardRoute_id_w :
-    type_of% (ForwardRoute_id_spec key fwdRoute route route_matches) :=
-  ForwardRoute_id_spec key fwdRoute route route_matches
+    type_of% (ForwardRoute_id_spec fwdRoute route route_matches) :=
+  ForwardRoute_id_spec fwdRoute route route_matches
+
+theorem ForwardRoute_source_w :
+    type_of% (ForwardRoute_source_spec fwdRoute route route_matches) :=
+  ForwardRoute_source_spec fwdRoute route route_matches
+
+theorem ForwardRoute_loan_access_w :
+    type_of% (ForwardRoute_loan_access_spec fwdRoute route route_matches) :=
+  ForwardRoute_loan_access_spec fwdRoute route route_matches
+
+theorem ForwardRoute_declared_native_w :
+    type_of% (ForwardRoute_declared_native_spec fwdRoute route route_matches) :=
+  ForwardRoute_declared_native_spec fwdRoute route route_matches
 
 theorem ForwardRoute_retries_w :
-    type_of% (ForwardRoute_retries_spec key fwdRoute route route_matches) :=
-  ForwardRoute_retries_spec key fwdRoute route route_matches
+    type_of% (ForwardRoute_retries_spec fwdRoute route route_matches) :=
+  ForwardRoute_retries_spec fwdRoute route route_matches
 
 theorem ForwardRoute_reserves_w :
-    type_of% (ForwardRoute_reserves_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl)) :=
-  ForwardRoute_reserves_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl)
+    type_of% (ForwardRoute_reserves_spec fwdRoute route route_matches frame described carrier_matches) :=
+  ForwardRoute_reserves_spec fwdRoute route route_matches frame described carrier_matches
 
 theorem ForwardRoute_check_body_w :
-    type_of% (ForwardRoute_check_body_spec key fwdRoute route route_matches body frame.payload carrier_matches.body) :=
-  ForwardRoute_check_body_spec key fwdRoute route route_matches body frame.payload carrier_matches.body
+    type_of% (ForwardRoute_check_body_spec fwdRoute route route_matches body frame.payload carrier_matches.body) :=
+  ForwardRoute_check_body_spec fwdRoute route route_matches body frame.payload carrier_matches.body
 
 theorem ForwardRoute_check_limits_w :
-    type_of% (ForwardRoute_check_limits_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl)) :=
-  ForwardRoute_check_limits_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl)
+    type_of% (ForwardRoute_check_limits_spec fwdRoute route route_matches frame described carrier_matches) :=
+  ForwardRoute_check_limits_spec fwdRoute route route_matches frame described carrier_matches
 
 theorem ForwardRoute_check_frame_w :
-    type_of% (ForwardRoute_check_frame_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl) .Open (some 1000#u64)) :=
-  ForwardRoute_check_frame_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl) .Open (some 1000#u64)
+    type_of% (ForwardRoute_check_frame_spec fwdRoute route route_matches frame described carrier_matches .Open (some 1000#u64)) :=
+  ForwardRoute_check_frame_spec fwdRoute route route_matches frame described carrier_matches .Open (some 1000#u64)
 
 theorem ForwardRoute_admit_w :
-    type_of% (ForwardRoute_admit_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl) .Open (some 1000#u64)) :=
-  ForwardRoute_admit_spec key fwdRoute route route_matches frame described carrier_matches (fun _ => rfl) .Open (some 1000#u64)
+    type_of% (ForwardRoute_admit_spec fwdRoute route route_matches frame described carrier_matches .Open (some 1000#u64)) :=
+  ForwardRoute_admit_spec fwdRoute route route_matches frame described carrier_matches .Open (some 1000#u64)
 
 theorem ForwardRoute_declares_w :
-    type_of% (ForwardRoute_declares_spec key fwdRoute route route_matches (.Tripped 0#usize 7#u32)) :=
-  ForwardRoute_declares_spec key fwdRoute route route_matches (.Tripped 0#usize 7#u32)
+    type_of% (ForwardRoute_declares_spec fwdRoute route route_matches (.Tripped 0#usize 7#u32)) :=
+  ForwardRoute_declares_spec fwdRoute route route_matches (.Tripped 0#usize 7#u32)
 
 theorem ReverseReservation_vacant_w :
     type_of% (ReverseReservation_vacant_spec) :=
@@ -406,20 +560,20 @@ theorem RetryCodes_contains_w :
   RetryCodes_contains_spec codes [.unavailable] codes_match .Unavailable
 
 theorem retry_disposition_w :
-    type_of% (retry_disposition_spec key fwdRoute route route_matches failedSubmit) :=
-  retry_disposition_spec key fwdRoute route route_matches failedSubmit
+    type_of% (retry_disposition_spec fwdRoute route route_matches failedSubmit) :=
+  retry_disposition_spec fwdRoute route route_matches failedSubmit
 
 theorem failure_disposition_w :
-    type_of% (failure_disposition_spec key fwdRoute route route_matches frame described carrier_matches ticket rfl failedSubmit rfl .Open (some 1000#u64)) :=
-  failure_disposition_spec key fwdRoute route route_matches frame described carrier_matches ticket rfl failedSubmit rfl .Open (some 1000#u64)
+    type_of% (failure_disposition_spec fwdRoute route route_matches frame described carrier_matches ticket rfl failedSubmit rfl .Open (some 1000#u64)) :=
+  failure_disposition_spec fwdRoute route route_matches frame described carrier_matches ticket rfl failedSubmit rfl .Open (some 1000#u64)
 
 theorem victim_cause_w :
-    type_of% (victim_cause_spec key route frame described carrier_matches state1 0 ticket rfl rfl .Open rfl (some 1051#u64)) :=
-  victim_cause_spec key route frame described carrier_matches state1 0 ticket rfl rfl .Open rfl (some 1051#u64)
+    type_of% (victim_cause_spec route frame described carrier_matches state1 0 ticket rfl rfl .Open rfl (some 1051#u64)) :=
+  victim_cause_spec route frame described carrier_matches state1 0 ticket rfl rfl .Open rfl (some 1051#u64)
 
 theorem ForwardAttempt_plan_w :
-    type_of% (ForwardAttempt_plan_spec key fwdRoute route route_matches body frame carrier_matches.body 0#u64 1#u32) :=
-  ForwardAttempt_plan_spec key fwdRoute route route_matches body frame carrier_matches.body 0#u64 1#u32
+    type_of% (ForwardAttempt_plan_spec fwdRoute route route_matches body frame carrier_matches.body 0#u64 1#u32) :=
+  ForwardAttempt_plan_spec fwdRoute route route_matches body frame carrier_matches.body 0#u64 1#u32
 
 theorem ForwardReport_failure_status_w :
     type_of% (ForwardReport_failure_status_spec (.Failure unavailable) (.failure .unavailable) rfl) :=
@@ -489,15 +643,14 @@ theorem ForwardQueue_stage_w :
     type_of% (ForwardQueue_stage_refines queue1 queue1_wf state1 queue1_owners queue1_stages 0#u64) :=
   ForwardQueue_stage_refines queue1 queue1_wf state1 queue1_owners queue1_stages 0#u64
 
-theorem queue1_tickets : ∀ e ∈ entriesOf queue1, ∃ t, state1.pending e.ordinal.val = some t ∧
-    CarrierMatches key route t.frame e.frame := fun e he =>
+theorem queue1_tickets : PendingCarriers route queue1 state1 := fun e he =>
   let ⟨t, h, _, hc⟩ := lane1_matches.tickets e he
   ⟨t, h, hc⟩
 
 theorem ForwardQueue_carrier_w :
-    type_of% (ForwardQueue_carrier_refines key route queue1 queue1_wf state1 queue1_owners
+    type_of% (ForwardQueue_carrier_refines route queue1 queue1_wf state1 queue1_owners
       queue1_tickets 0#u64) :=
-  ForwardQueue_carrier_refines key route queue1 queue1_wf state1 queue1_owners queue1_tickets 0#u64
+  ForwardQueue_carrier_refines route queue1 queue1_wf state1 queue1_owners queue1_tickets 0#u64
 
 theorem ForwardQueue_has_room_w :
     type_of% (ForwardQueue_has_room_spec queue1 queue1_wf route state1 queue1_owners rfl 1#u64) :=
@@ -544,12 +697,12 @@ theorem RouteLane_new_w :
   RouteLane_new_spec (S := 5#usize) (R := 3#usize) fwdRoute route route_matches
 
 theorem ValidatedStreamerConfig_new_w :
-    type_of% (ValidatedStreamerConfig_new_refines key 2#usize 5#usize 3#usize 1#usize 1#usize) :=
-  ValidatedStreamerConfig_new_refines key 2#usize 5#usize 3#usize 1#usize 1#usize
+    type_of% (ValidatedStreamerConfig_new_refines 2#usize 5#usize 3#usize 1#usize 1#usize) :=
+  ValidatedStreamerConfig_new_refines 2#usize 5#usize 3#usize 1#usize 1#usize
 
 theorem ValidatedStreamerConfig_add_route_w :
-    type_of% (ValidatedStreamerConfig_add_route_refines config0 [] config0_matches descriptor route route_matches (fun _ h => absurd h List.not_mem_nil)) :=
-  ValidatedStreamerConfig_add_route_refines config0 [] config0_matches descriptor route route_matches (fun _ h => absurd h List.not_mem_nil)
+    type_of% (ValidatedStreamerConfig_add_route_refines config0 [] config0_matches descriptor route route_matches) :=
+  ValidatedStreamerConfig_add_route_refines config0 [] config0_matches descriptor route route_matches
 
 theorem ValidatedStreamerConfig_route_w :
     type_of% (ValidatedStreamerConfig_route_refines config0 [] config0_matches 1#u32) :=
@@ -559,13 +712,41 @@ theorem UStreamerKernel_new_w :
     type_of% (UStreamerKernel_new_refines config0 [] config0_matches) :=
   UStreamerKernel_new_refines config0 [] config0_matches
 
+theorem UStreamerKernel_route_w :
+    type_of% (UStreamerKernel_route_refines kernel1 streamer1 kernel1_matches 1#u32) :=
+  UStreamerKernel_route_refines kernel1 streamer1 kernel1_matches 1#u32
+
 theorem UStreamerKernel_route_for_w :
-    type_of% (UStreamerKernel_route_for_refines kernel1 streamer1 kernel1_matches frame described rfl (streamer1_routes (fun _ => rfl))) :=
-  UStreamerKernel_route_for_refines kernel1 streamer1 kernel1_matches frame described rfl (streamer1_routes (fun _ => rfl))
+    type_of% (UStreamerKernel_route_for_refines kernel1 streamer1 kernel1_matches frame described rustSrc_matches) :=
+  UStreamerKernel_route_for_refines kernel1 streamer1 kernel1_matches frame described rustSrc_matches
+
+theorem UStreamerKernel_oldest_parked_w :
+    type_of% (UStreamerKernel_oldest_parked_refines kernel1 streamer1 kernel1_matches 1#u32) :=
+  UStreamerKernel_oldest_parked_refines kernel1 streamer1 kernel1_matches 1#u32
+
+theorem UStreamerKernel_parked_carrier_w :
+    type_of% (UStreamerKernel_parked_carrier_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64) :=
+  UStreamerKernel_parked_carrier_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64
 
 theorem UStreamerKernel_ingest_w :
-    type_of% (UStreamerKernel_ingest_refines kernel1 streamer1 kernel1_matches frame described rfl (streamer1_routes (fun _ => carrier_matches)) (streamer1_routes (fun _ => rfl)) kernel1_next .Full (some 1000#u64) .worker {}) :=
-  UStreamerKernel_ingest_refines kernel1 streamer1 kernel1_matches frame described rfl (streamer1_routes (fun _ => carrier_matches)) (streamer1_routes (fun _ => rfl)) kernel1_next .Full (some 1000#u64) .worker {}
+    type_of% (UStreamerKernel_ingest_refines kernel1 streamer1 kernel1_matches frame described rustSrc_matches (streamer1_routes (fun _ => carrier_matches)) kernel1_next .Full (some 1000#u64) .worker {}) :=
+  UStreamerKernel_ingest_refines kernel1 streamer1 kernel1_matches frame described rustSrc_matches (streamer1_routes (fun _ => carrier_matches)) kernel1_next .Full (some 1000#u64) .worker {}
+
+theorem UStreamerKernel_start_submit_w :
+    type_of% (UStreamerKernel_start_submit_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64 described
+      (streamer1_routes (fun _ _ _ hno => absurd (by decide) hno))
+      (streamer1_routes (fun _ => by decide)) (some 1000#u64) {}) :=
+  UStreamerKernel_start_submit_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64 described
+    (streamer1_routes (fun _ _ _ hno => absurd (by decide) hno))
+    (streamer1_routes (fun _ => by decide)) (some 1000#u64) {}
+
+theorem UStreamerKernel_finish_submit_w :
+    type_of% (UStreamerKernel_finish_submit_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64 described
+      (streamer1_routes (fun _ _ _ hno => absurd (by decide) hno))
+      .Success (some 1000#u64) {}) :=
+  UStreamerKernel_finish_submit_refines kernel1 streamer1 kernel1_matches 1#u32 0#u64 described
+    (streamer1_routes (fun _ _ _ hno => absurd (by decide) hno))
+    .Success (some 1000#u64) {}
 
 theorem UStreamerKernel_close_w :
     type_of% (UStreamerKernel_close_refines kernel1 streamer1 kernel1_matches 1#u32 .Disabled (some 0) {}) :=
@@ -623,9 +804,9 @@ theorem UStreamerKernel_has_internal_fault_w :
 
 /-- One release on a kernel whose Streamer has the single route `route` in state `s`. -/
 theorem release_step (k : routing.UStreamerKernel 2#usize 5#usize 3#usize 1#usize 1#usize) (s : State)
-    (hm : KernelMatches key k { routes := [(route, s)] }) (o : Std.U64) :
+    (hm : KernelMatches k { routes := [(route, s)] }) (o : Std.U64) :
     ∃ res k', routing.UStreamerKernel.impl.release k 1#u32 o = ok (res, k') ∧
-      KernelMatches key k' { routes := [(route, step route s none {} (.release o.val))] } ∧
+      KernelMatches k' { routes := [(route, step route s none {} (.release o.val))] } ∧
       (o.val ∈ s.occupied ∧ IsDiscarded s o.val → res = .Ok ()) ∧
       (¬ (o.val ∈ s.occupied ∧ IsDiscarded s o.val) → res = .Err .NotAwaitingRelease) := by
   obtain ⟨res, k', h, hk, hx⟩ := UStreamerKernel_release_refines k _ hm 1#u32 o none {}
@@ -670,9 +851,9 @@ def lane2 : routing.RouteLane 5#usize 3#usize 1#usize 1#usize :=
   { route := fwdRoute, closure := none, losses := noLosses, next := 2#u64, internal_fault := false
     reservations := { entries := Array.make 3#usize [some ⟨0#u64, .Parked, described⟩,
         some ⟨1#u64, .Parked, described⟩, none], held := 2#usize, bound := 2#usize }
-    slots := ⟨Array.make 5#usize [.Live 1#u64, .Live 0#u64, .Vacant, .Vacant, .Vacant]⟩ }
+    slots := ⟨Array.make 5#usize [.Live live1, .Live live0, .Vacant, .Vacant, .Vacant]⟩ }
 
-theorem lane2_matches : LaneMatches key lane2 route state2 where
+theorem lane2_matches : LaneMatches lane2 route state2 where
   route := route_matches
   storage := by decide
   next := rfl
@@ -702,6 +883,25 @@ theorem lane2_matches : LaneMatches key lane2 route state2 where
     change e ∈ [⟨0#u64, .Parked, described⟩, ⟨1#u64, .Parked, described⟩] at he
     simp only [List.mem_cons, List.not_mem_nil, or_false] at he
     rcases he with rfl | rfl <;> exact ⟨ticket, rfl, rfl, carrier_matches⟩
+  liveTickets := fun occ h => by
+    change slots.ForwardSlot.Live occ ∈ [.Live live1, .Live live0, .Vacant, .Vacant, .Vacant] at h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with h | h | h | h | h <;> cases h
+    · exact ⟨ticket, by simp [state2, live1], rfl, rfl, rfl⟩
+    · exact ⟨ticket, by simp [state2, live0], rfl, rfl, rfl⟩
+  txFresh := fun _ _ => rfl
+  parkedOwned := fun i t hp _ => by
+    by_cases h0 : i = 0
+    · subst h0; exact List.mem_cons_self
+    · by_cases h1 : i = 1
+      · subst h1; exact List.mem_cons_of_mem _ List.mem_cons_self
+      · simp [state2, h0, h1] at hp
+  faithful := fun i t hp => by
+    by_cases h0 : i = 0
+    · subst h0; simp only [state2, true_or, ite_true, Option.some.injEq] at hp; subst hp; exact ticket_faithful
+    · by_cases h1 : i = 1
+      · subst h1; simp only [state2, or_true, ite_true, Option.some.injEq] at hp; subst hp; exact ticket_faithful
+      · simp [state2, h0, h1] at hp
   gate := rfl
   filter := rfl
   losses := by
@@ -718,20 +918,19 @@ theorem lane2_matches : LaneMatches key lane2 route state2 where
       simp [hg]; rfl
   noFault := rfl
 
-
 /-- At capacity, retry ordinal 0 with a conflicting zero TTL instead of the stored 50 ms. -/
 def withoutDeadline : carrier.OpaqueCarrier :=
   { described with header := { header with ttl_ms := 0#u32 } }
 
-theorem queue2_tickets : PendingCarriers key route lane2.reservations state2 := fun e he =>
+theorem queue2_tickets : PendingCarriers route lane2.reservations state2 := fun e he =>
   let ⟨t, h, _, hc⟩ := lane2_matches.tickets e he
   ⟨t, h, hc⟩
 
 theorem ForwardQueue_park_w :
-    type_of% (ForwardQueue_park_refines key route lane2.reservations lane2_matches.wf state2
+    type_of% (ForwardQueue_park_refines route lane2.reservations lane2_matches.wf state2
       lane2_matches.owners rfl (by decide) queue2_tickets 0#u64 withoutDeadline ticket
       (fun _ => rfl) (fun hn => absurd (by decide) hn)) :=
-  ForwardQueue_park_refines key route lane2.reservations lane2_matches.wf state2
+  ForwardQueue_park_refines route lane2.reservations lane2_matches.wf state2
     lane2_matches.owners rfl (by decide) queue2_tickets 0#u64 withoutDeadline ticket
     (fun _ => rfl) (fun hn => absurd (by decide) hn)
 
@@ -744,11 +943,11 @@ theorem RouteLane_evicts_and_releases_w :
         ok (.Evicted 1#u32 2#u64 p vi e, L1) ∧
       routing.RouteLane.impl.release L1 0#u64 = ok (.Ok (), L2) := by
   obtain ⟨res, L1, h1, _, hm, _, hnd⟩ := RouteLane_ingest_spec lane2_matches frame described
-    carrier_matches (fun _ => rfl) .Full (some 1000#u64) {}
+    carrier_matches .Full (some 1000#u64) {}
   have hn : ¬ deferred lane2 route state2 .Full := by unfold deferred; decide
   obtain ⟨p, _, _, _, _, hev⟩ := (hnd hn).2 (by decide)
   obtain ⟨vi, e, hv, hres, _⟩ := hev rfl (by decide) rfl 0 [1] (by decide)
-  obtain ⟨r2, L2, h2, _, _, _, ha, _⟩ := RouteLane_release_spec key L1 route _
+  obtain ⟨r2, L2, h2, _, _, _, ha, _⟩ := RouteLane_release_spec L1 route _
     (hm (by decide) .worker) 0#u64 none {}
   obtain ⟨rfl, _⟩ := ha ⟨by decide, _, rfl⟩
   exact ⟨p, vi, e, L1, L2, hv, by rw [h1, hres]; rfl, h2⟩

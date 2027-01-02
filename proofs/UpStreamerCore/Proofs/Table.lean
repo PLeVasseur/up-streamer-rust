@@ -24,12 +24,12 @@ def lanesOf (t : routing.LaneTable N S R M E) : List (routing.RouteLane S R M E)
 /-- Model of `lane_matches`. -/
 def matchesKey (l : Option (routing.RouteLane S R M E)) : routing.LaneKey → Bool
   | .Id i => l.any fun x => decide (x.route.descriptor.id = i)
-  | .Source a => l.any fun x => decide (x.route.descriptor.source = a)
+  | .Source a => l.any fun x => uuriEqModel x.route.descriptor.source a
   | .Free => l.isNone
 
 theorem lane_matches_eq (l : Option (routing.RouteLane S R M E)) (k : routing.LaneKey) :
     routing.lane_matches l k = ok (matchesKey l k) := by
-  cases l <;> cases k <;> simp [routing.lane_matches, matchesKey]
+  cases l <;> cases k <;> simp [routing.lane_matches, matchesKey, uuri_eq_eq]
 
 theorem table_find_spec (t : routing.LaneTable N S R M E) (k : routing.LaneKey) :
     (∃ i : Std.Usize, ∃ h : i.val < t.lanes.val.length, matchesKey t.lanes.val[i.val] k = true ∧

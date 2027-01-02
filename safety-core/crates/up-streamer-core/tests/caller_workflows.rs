@@ -7,20 +7,26 @@
 
 use core::error::Error;
 use std::collections::{BTreeMap, HashMap};
-use up_core::{RefusalCode, UCode, UUID};
+use up_core::{
+    EncodingId, LeaseEvidence, LoanAccessClass, RefusalCode, TopicAddress, UAttributesRef, UCode,
+    UUri, UUID,
+};
 use up_streamer_core::{
-    failure_disposition, AttemptKey, CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence,
-    CoverageChange, EgressDecoding, EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt,
-    ForwardDisposition, ForwardError, ForwardReport, ForwardRoute, LoanAccess, LossCounters,
-    MetadataEvidence, MetadataReuse, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
+    failure_disposition, AttemptKey, CarrierBody, CarrierLeg, CoverageChange, EncodingFilter,
+    FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError, ForwardReport, ForwardRoute,
+    LoanAccess, LossCounters, MetadataEvidence, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
     ProtectionClaim, QueueCapacity, QueuePolicy, RetryCodes, RetryPolicy, RouteAdmission,
     RouteClosure, RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
-    UStreamerKernel, ValidatedStreamerConfig, WorkerWatchdog,
+    SubmitFinish, SubmitStart, UStreamerKernel, ValidatedStreamerConfig, WorkerWatchdog,
 };
+
+fn topic(service: u16) -> UUri {
+    UUri::local(service, 1, 1, 0x8001).expect("concrete topic")
+}
 
 fn descriptor<const M: usize, const E: usize>(
     id: u32,
-    source: u64,
+    source: UUri,
     retention: usize,
     capacity: usize,
 ) -> RouteDescriptor<M, E> {
@@ -59,39 +65,86 @@ fn descriptor<const M: usize, const E: usize>(
     }
 }
 
-fn frame(source: u64, body: CarrierBody) -> Result<OpaqueCarrier, ForwardError> {
-    let header = CarrierHeader {
-        source,
-        id: UUID::from_words(1000 << 16 | 0x7000, 1 << 63),
-        ttl_ms: 50,
-        envelope: EnvelopeCheck::Valid,
-        fields: 6,
-        token_length: 0,
+fn frame(source: &UUri, body: CarrierBody) -> Result<OpaqueCarrier, ForwardError> {
+    let id = UUID::from_words(1000 << 16 | 0x7000, 1 << 63);
+    let mut attrs = UAttributesRef::publish(id, TopicAddress::new(source).expect("topic"))
+        .expect("valid id")
+        .with_ttl(50);
+    let (payload_len, native_repr, lease) = match body {
+        CarrierBody::Absent => (
+            None,
+            None,
+            LeaseEvidence {
+                payload_base: 0,
+                payload_align: 64,
+                extent: 0,
+                initialized_len: 0,
+                generation: 0,
+                access_class: LoanAccessClass::Held,
+            },
+        ),
+        CarrierBody::Serialized { encoding, length } => {
+            attrs.encoding = Some(EncodingId(encoding));
+            let len = u32::try_from(length).expect("u32 length");
+            (
+                Some(len),
+                None,
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: len,
+                    initialized_len: len,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+        CarrierBody::Loaned {
+            representation,
+            extent,
+            initialized,
+        } => {
+            let ext = u32::try_from(extent).expect("u32 extent");
+            let init = u32::try_from(initialized).expect("u32 initialized");
+            (
+                Some(ext),
+                Some(representation),
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: init.max(ext),
+                    initialized_len: init,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
     };
-    let evidence = MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Unclaimed,
-        layout: 0,
-    };
-    OpaqueCarrier::new(header, body, evidence)
+    let evidence =
+        MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Unclaimed);
+    OpaqueCarrier::from_ingress(&attrs, source, payload_len, native_repr, lease, evidence)
 }
 
-/// Caller 1: route one frame from ingress to a settled transfer.
+/// Caller 1: route one frame from ingress to a settled transfer via kernel custody.
 #[test]
 fn normal_use() -> Result<(), Box<dyn Error>> {
+    let src = topic(10);
     let mut config = ValidatedStreamerConfig::<2, 8, 4, 1, 1>::new();
-    config.add_route(descriptor(1, 10, 2, 8))?;
+    config.add_route(descriptor(1, src.clone(), 2, 8))?;
     let mut kernel = UStreamerKernel::new(config);
-    let frame = frame(10, CarrierBody::Absent)?;
+    let frame = frame(&src, CarrierBody::Absent)?;
     let taken = kernel.ingest(&frame, QueueCapacity::Available, Some(1000));
     let RouteAdmission::Admitted { route, ordinal, .. } = taken else {
         return Err(format!("{taken:?}").into());
     };
-    kernel.forwarded(route, ordinal)?;
+    assert!(matches!(
+        kernel.start_submit(route, ordinal, &frame, Some(1000))?,
+        SubmitStart::Invoked { attempt: 0, .. }
+    ));
+    assert_eq!(
+        kernel.finish_submit(route, ordinal, &frame, ForwardReport::Success, Some(1000))?,
+        SubmitFinish::Forwarded
+    );
     assert_eq!(kernel.occupied(route)?, 0);
     Ok(())
 }
@@ -99,14 +152,16 @@ fn normal_use() -> Result<(), Box<dyn Error>> {
 /// Caller 2: two discards, a stale and a wrong ordinal, then the right ones.
 #[test]
 fn refusal_then_retry() -> Result<(), Box<dyn Error>> {
+    let src1 = topic(10);
+    let src2 = topic(20);
     let mut config = ValidatedStreamerConfig::<2, 8, 4, 1, 1>::new();
-    config.add_route(descriptor(1, 10, 2, 8))?;
-    let too_wide = config.add_route(descriptor(2, 20, 2, 9));
+    config.add_route(descriptor(1, src1.clone(), 2, 8))?;
+    let too_wide = config.add_route(descriptor(2, src2.clone(), 2, 9));
     assert_eq!(too_wide, Err(RouteConfigError::CapacityExceedsStorage));
-    config.add_route(descriptor(2, 20, 2, 8))?;
+    config.add_route(descriptor(2, src2, 2, 8))?;
 
     let mut kernel = UStreamerKernel::new(config);
-    let frame = frame(10, CarrierBody::Absent)?;
+    let frame = frame(&src1, CarrierBody::Absent)?;
     for _ in 0..3 {
         let _ = kernel.ingest(&frame, QueueCapacity::Available, Some(1000));
     }
@@ -136,8 +191,8 @@ fn refusal_then_retry() -> Result<(), Box<dyn Error>> {
 fn other_capacities() -> Result<(), Box<dyn Error>> {
     // Five routes, forty slots, twenty retained, three monitors, four encodings.
     let mut config = ValidatedStreamerConfig::<5, 40, 20, 3, 4>::new();
-    for id in 0..5 {
-        let mut route = descriptor(id, u64::from(id) + 10, 20, 40);
+    for id in 0..5u16 {
+        let mut route = descriptor(u32::from(id), topic(id + 10), 20, 40);
         route.monitors = [Some(7), Some(8), Some(9)];
         route.payload.encoding_filter = Some(EncodingFilter {
             filter: 1,
@@ -146,11 +201,12 @@ fn other_capacities() -> Result<(), Box<dyn Error>> {
         config.add_route(route)?;
     }
     assert_eq!(
-        config.add_route(descriptor(9, 9, 0, 1)),
+        config.add_route(descriptor(9, topic(9), 0, 1)),
         Err(RouteConfigError::DeploymentFull)
     );
     let mut kernel = UStreamerKernel::new(config);
-    let frame = frame(14, CarrierBody::Absent)?;
+    let src14 = topic(14);
+    let frame = frame(&src14, CarrierBody::Absent)?;
     for _ in 0..40 {
         let _ = kernel.ingest(&frame, QueueCapacity::Full, Some(1000));
     }
@@ -160,7 +216,7 @@ fn other_capacities() -> Result<(), Box<dyn Error>> {
 
     // Pass-through: no retention, no monitor, no filter.
     let mut config = ValidatedStreamerConfig::<1, 1, 0, 0, 0>::new();
-    config.add_route(descriptor(1, 14, 0, 1))?;
+    config.add_route(descriptor(1, src14, 0, 1))?;
     let mut kernel = UStreamerKernel::new(config);
     let refused = kernel.ingest(&frame, QueueCapacity::Full, Some(1000));
     assert!(matches!(
@@ -191,16 +247,17 @@ fn other_capacities() -> Result<(), Box<dyn Error>> {
 /// Caller 4: an absent payload is not an empty one.
 #[test]
 fn absent_is_not_empty() -> Result<(), Box<dyn Error>> {
+    let src = topic(10);
     let empty = CarrierBody::Serialized {
-        encoding: 0,
+        encoding: 1,
         length: 0,
     };
     let mut config = ValidatedStreamerConfig::<1, 4, 1, 0, 1>::new();
-    config.add_route(descriptor(1, 10, 1, 4))?;
+    config.add_route(descriptor(1, src.clone(), 1, 4))?;
     let mut kernel = UStreamerKernel::new(config);
     let mut copies = Vec::new();
     for body in [CarrierBody::Absent, empty] {
-        let frame = frame(10, body)?;
+        let frame = frame(&src, body)?;
         assert_eq!((frame.body(), frame.body().size()), (body, 0));
         match kernel.ingest(&frame, QueueCapacity::Available, Some(1000)) {
             RouteAdmission::Admitted { placement, .. } => copies.push(placement.copies),
@@ -222,11 +279,12 @@ fn losses_of<const N: usize, const S: usize, const R: usize>(
 /// Caller 5: `?` across error types, map keys and a returned view.
 #[test]
 fn downstream_composition() -> Result<(), Box<dyn Error>> {
+    let src = topic(10);
     let mut config = ValidatedStreamerConfig::<1, 4, 1, 0, 1>::new();
-    config.add_route(descriptor(1, 10, 1, 4))?;
+    config.add_route(descriptor(1, src.clone(), 1, 4))?;
     let route = config.route(1).ok_or(RouteError::UnknownRoute)?.clone();
     let mut kernel = UStreamerKernel::new(config);
-    let frame = frame(10, CarrierBody::Absent)?;
+    let frame = frame(&src, CarrierBody::Absent)?;
     let _ = kernel.ingest(&frame, QueueCapacity::Available, Some(1000));
 
     let mut loans: HashMap<AttemptKey, &str> = HashMap::new();
@@ -271,7 +329,7 @@ fn downstream_composition() -> Result<(), Box<dyn Error>> {
 fn monitor_setup_preserves_indices_and_rejects_gaps() -> Result<(), Box<dyn Error>> {
     for mask in 0..8 {
         let mut cfg = ValidatedStreamerConfig::<1, 3, 1, 3, 0>::new();
-        let mut d = descriptor::<3, 0>(7, 10, 1, 3);
+        let mut d = descriptor::<3, 0>(7, topic(10), 1, 3);
         d.monitors = [
             (mask & 1 != 0).then_some(41),
             (mask & 2 != 0).then_some(42),
@@ -306,7 +364,7 @@ fn monitor_setup_preserves_indices_and_rejects_gaps() -> Result<(), Box<dyn Erro
         }
     }
     let mut cfg = ValidatedStreamerConfig::<1, 3, 1, 0, 0>::new();
-    cfg.add_route(descriptor(7, 10, 1, 3))?;
+    cfg.add_route(descriptor(7, topic(10), 1, 3))?;
     let mut k = UStreamerKernel::new(cfg);
     assert_eq!(
         k.close(

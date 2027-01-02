@@ -21,8 +21,231 @@ set_option maxRecDepth 2048
 
 namespace UpStreamerCore
 
+/-- [up_core::attributes::encoding::EncodingId]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/encoding.rs', lines 11:0-11:21
+    Name pattern: [up_core::attributes::encoding::EncodingId]
+    Visibility: public -/
+@[reducible, rust_type "up_core::attributes::encoding::EncodingId"]
+def up_core.attributes.encoding.EncodingId := Std.U16
+
+/-- [up_core::uri::UUriError]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/uri/mod.rs', lines 77:0-77:18
+    Name pattern: [up_core::uri::UUriError]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::uri::UUriError"]
+inductive up_core.uri.UUriError where
+| InvalidUtf8 : up_core.uri.UUriError
+| AuthorityTooLong : up_core.uri.UUriError
+| InvalidAuthority : up_core.uri.UUriError
+| FieldOutOfRange : up_core.uri.UUriError
+| ZeroInstanceId : up_core.uri.UUriError
+| InvalidSyntax : up_core.uri.UUriError
+| TextTooLong : up_core.uri.UUriError
+
+/-- [up_core::attributes::endpoint::EndpointError]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/endpoint.rs', lines 22:0-22:22
+    Name pattern: [up_core::attributes::endpoint::EndpointError]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::attributes::endpoint::EndpointError"]
+inductive up_core.attributes.endpoint.EndpointError where
+| Malformed :
+  up_core.uri.UUriError →
+  up_core.attributes.endpoint.EndpointError
+| Wildcard : up_core.attributes.endpoint.EndpointError
+| NotTopic : up_core.attributes.endpoint.EndpointError
+| NotMethod : up_core.attributes.endpoint.EndpointError
+| NotReply : up_core.attributes.endpoint.EndpointError
+
+/-- [up_core::attributes::endpoint::EndpointRole]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/endpoint.rs', lines 48:0-48:28
+    Name pattern: [up_core::attributes::endpoint::EndpointRole] -/
+@[discriminant isize, rust_type "up_core::attributes::endpoint::EndpointRole"]
+inductive up_core.attributes.endpoint.EndpointRole where
+| Topic : up_core.attributes.endpoint.EndpointRole
+| Method : up_core.attributes.endpoint.EndpointRole
+| Reply : up_core.attributes.endpoint.EndpointRole
+
+/-- [up_core::uri::EntityId]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/uri/mod.rs', lines 123:0-123:19
+    Name pattern: [up_core::uri::EntityId]
+    Visibility: public -/
+@[rust_type "up_core::uri::EntityId"]
+structure up_core.uri.EntityId where
+  packed : Std.U32
+
+/-- [up_core::uri::AuthorityName]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/uri/mod.rs', lines 113:0-113:24
+    Name pattern: [up_core::uri::AuthorityName]
+    Visibility: public -/
+@[rust_type "up_core::uri::AuthorityName"]
+structure up_core.uri.AuthorityName where
+  octets : Array Std.U8 128#usize
+  byte_len : Std.U8
+
+/-- [up_core::uri::UUri]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/uri/mod.rs', lines 146:0-146:15
+    Name pattern: [up_core::uri::UUri]
+    Visibility: public -/
+@[rust_type "up_core::uri::UUri"]
+structure up_core.uri.UUri where
+  authority_field : up_core.uri.AuthorityName
+  entity_field : up_core.uri.EntityId
+  major_field : Std.U8
+  resource_field : Std.U16
+
+/-- [up_core::hex::HexError]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/hex.rs', lines 41:0-41:17
+    Name pattern: [up_core::hex::HexError]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::hex::HexError"]
+inductive up_core.hex.HexError where
+| InvalidDigit : up_core.hex.HexError
+| InvalidLength : up_core.hex.HexError
+| NibbleOutOfRange : up_core.hex.HexError
+| OutputTooSmall : up_core.hex.HexError
+
+/-- [up_core::uuid::UUID]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/uuid/mod.rs', lines 67:0-67:15
+    Name pattern: [up_core::uuid::UUID]
+    Visibility: public -/
+@[rust_type "up_core::uuid::UUID"]
+structure up_core.uuid.UUID where
+  bytes : Array Std.U8 16#usize
+
+/-- [up_core::status::UStatusCode]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/status.rs', lines 358:0-358:22
+    Name pattern: [up_core::status::UStatusCode]
+    Visibility: public -/
+@[rust_type "up_core::status::UStatusCode"]
+structure up_core.status.UStatusCode where
+  raw : Std.I32
+
+/-- [up_core::attributes::kind::UMessageType]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/kind.rs', lines 17:0-17:21
+    Name pattern: [up_core::attributes::kind::UMessageType]
+    Visibility: public -/
+@[discriminant u8 [1,2,3,4], rust_type
+  "up_core::attributes::kind::UMessageType"]
+inductive up_core.attributes.kind.UMessageType where
+| Publish : up_core.attributes.kind.UMessageType
+| Request : up_core.attributes.kind.UMessageType
+| Response : up_core.attributes.kind.UMessageType
+| Notification : up_core.attributes.kind.UMessageType
+
+/-- [up_core::attributes::header::UAttributesRef]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/header.rs', lines 20:0-20:29
+    Name pattern: [up_core::attributes::header::UAttributesRef]
+    Visibility: public -/
+@[rust_type "up_core::attributes::header::UAttributesRef"]
+structure up_core.attributes.header.UAttributesRef where
+  kind : Option up_core.attributes.kind.UMessageType
+  id : Option up_core.uuid.UUID
+  source : Option up_core.uri.UUri
+  sink : Option up_core.uri.UUri
+  priority : Std.I32
+  ttl : Std.U32
+  permission_level : Option Std.U32
+  token : Option (Slice Std.U8)
+  request_id : Option up_core.uuid.UUID
+  commstatus : Option up_core.status.UStatusCode
+  traceparent : Option (Slice Std.U8)
+  encoding : Option up_core.attributes.encoding.EncodingId
+
+/-- [up_core::attributes::trace::TraceRules]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/trace.rs', lines 154:0-154:19
+    Name pattern: [up_core::attributes::trace::TraceRules]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::attributes::trace::TraceRules"]
+inductive up_core.attributes.trace.TraceRules where
+| KnownPrefix : up_core.attributes.trace.TraceRules
+| NonEmptyExtension : up_core.attributes.trace.TraceRules
+
+/-- [up_core::attributes::trace::TraceParentError]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/trace.rs', lines 166:0-166:25
+    Name pattern: [up_core::attributes::trace::TraceParentError]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::attributes::trace::TraceParentError"]
+inductive up_core.attributes.trace.TraceParentError where
+| BadLength : up_core.attributes.trace.TraceParentError
+| MalformedSyntax : up_core.attributes.trace.TraceParentError
+| BadSeparator : up_core.attributes.trace.TraceParentError
+| NonHex : up_core.attributes.trace.TraceParentError
+| ForbiddenVersion : up_core.attributes.trace.TraceParentError
+| ZeroTraceId : up_core.attributes.trace.TraceParentError
+| ZeroParentId : up_core.attributes.trace.TraceParentError
+| InvalidExtension : up_core.attributes.trace.TraceParentError
+| EmptyExtension : up_core.attributes.trace.TraceParentError
+
+/-- [up_core::attributes::trace::ByteClass]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/trace.rs', lines 199:0-199:14
+    Name pattern: [up_core::attributes::trace::ByteClass] -/
+@[discriminant isize, rust_type "up_core::attributes::trace::ByteClass"]
+inductive up_core.attributes.trace.ByteClass where
+| LowerHex : up_core.attributes.trace.ByteClass
+| Visible : up_core.attributes.trace.ByteClass
+| Zero : up_core.attributes.trace.ByteClass
+
+/-- [up_core::attributes::validate::UAttributesValidationError]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/attributes/validate.rs', lines 14:0-14:35
+    Name pattern: [up_core::attributes::validate::UAttributesValidationError]
+    Visibility: public -/
+@[discriminant isize, rust_type
+  "up_core::attributes::validate::UAttributesValidationError"]
+inductive up_core.attributes.validate.UAttributesValidationError where
+| MissingAttributes : up_core.attributes.validate.UAttributesValidationError
+| MissingMessageType : up_core.attributes.validate.UAttributesValidationError
+| NotRequest : up_core.attributes.validate.UAttributesValidationError
+| PriorityOutOfRange : up_core.attributes.validate.UAttributesValidationError
+| MissingSource : up_core.attributes.validate.UAttributesValidationError
+| InvalidSource :
+  up_core.attributes.endpoint.EndpointError →
+  up_core.attributes.validate.UAttributesValidationError
+| MissingSink : up_core.attributes.validate.UAttributesValidationError
+| InvalidSink :
+  up_core.attributes.endpoint.EndpointError →
+  up_core.attributes.validate.UAttributesValidationError
+| SinkNotAuthorityOnly : up_core.attributes.validate.UAttributesValidationError
+| UnexpectedRequestId : up_core.attributes.validate.UAttributesValidationError
+| UnexpectedCommstatus : up_core.attributes.validate.UAttributesValidationError
+| UnexpectedPermissionLevel :
+  up_core.attributes.validate.UAttributesValidationError
+| UnexpectedToken : up_core.attributes.validate.UAttributesValidationError
+| PriorityBelowRpc : up_core.attributes.validate.UAttributesValidationError
+| MissingTtl : up_core.attributes.validate.UAttributesValidationError
+| MissingRequestId : up_core.attributes.validate.UAttributesValidationError
+| InvalidRequestId : up_core.attributes.validate.UAttributesValidationError
+| MissingId : up_core.attributes.validate.UAttributesValidationError
+| InvalidId : up_core.attributes.validate.UAttributesValidationError
+| InvalidTraceparent :
+  up_core.attributes.trace.TraceParentError →
+  up_core.attributes.validate.UAttributesValidationError
+| MissingEncoding : up_core.attributes.validate.UAttributesValidationError
+| UnexpectedEncoding : up_core.attributes.validate.UAttributesValidationError
+
+/-- [up_core::frame::LoanAccessClass]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/frame.rs', lines 956:0-956:24
+    Name pattern: [up_core::frame::LoanAccessClass]
+    Visibility: public -/
+@[discriminant isize, rust_type "up_core::frame::LoanAccessClass"]
+inductive up_core.frame.LoanAccessClass where
+| Held : up_core.frame.LoanAccessClass
+| SourceAccess : up_core.frame.LoanAccessClass
+
+/-- [up_core::frame::LeaseEvidence]
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/frame.rs', lines 977:0-977:24
+    Name pattern: [up_core::frame::LeaseEvidence]
+    Visibility: public -/
+@[rust_type "up_core::frame::LeaseEvidence"]
+structure up_core.frame.LeaseEvidence where
+  payload_base : Std.Usize
+  payload_align : Std.U32
+  extent : Std.U32
+  initialized_len : Std.U32
+  generation : Std.U64
+  access_class : up_core.frame.LoanAccessClass
+
 /-- [up_core::status::UCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/status.rs', lines 122:0-122:14
     Name pattern: [up_core::status::UCode]
     Visibility: public -/
 @[discriminant isize, rust_type "up_core::status::UCode"]
@@ -46,20 +269,12 @@ inductive up_core.status.UCode where
 | Unauthenticated : up_core.status.UCode
 
 /-- [up_core::status::RefusalCode]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
+    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/bb83306/safety-core/crates/up-core/src/status.rs', lines 688:0-688:22
     Name pattern: [up_core::status::RefusalCode]
     Visibility: public -/
 @[rust_type "up_core::status::RefusalCode"]
 structure up_core.status.RefusalCode where
   refused_code : up_core.status.UCode
-
-/-- [up_core::uuid::UUID]
-    Source: '/cargo/git/checkouts/up-rust-b8c7e7bac977c57e/6a5c267/safety-core/crates/up-core/src/uuid/mod.rs', lines 67:0-67:15
-    Name pattern: [up_core::uuid::UUID]
-    Visibility: public -/
-@[rust_type "up_core::uuid::UUID"]
-structure up_core.uuid.UUID where
-  bytes : Array Std.U8 16#usize
 
 /-- [up_streamer_core::carrier::CarrierLeg]
     Source: 'crates/up-streamer-core/src/carrier.rs', lines 21:0-26:1
@@ -87,7 +302,7 @@ structure carrier.NativeIdentity where
   alignment : Std.U32
 
 /-- [up_streamer_core::carrier::CarrierBody]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 96:0-116:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 96:0-117:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.CarrierBody where
@@ -95,82 +310,53 @@ inductive carrier.CarrierBody where
 | Serialized : Std.U16 → Std.U64 → carrier.CarrierBody
 | Loaned : Std.U64 → Std.U64 → Std.U64 → carrier.CarrierBody
 
-/-- [up_streamer_core::carrier::EnvelopeCheck]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 174:0-179:1
-    Visibility: public -/
-@[discriminant isize]
-inductive carrier.EnvelopeCheck where
-| Valid : carrier.EnvelopeCheck
-| Invalid : carrier.EnvelopeCheck
-
-/-- [up_streamer_core::carrier::MetadataReuse]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 185:0-190:1
-    Visibility: public -/
-@[discriminant isize]
-inductive carrier.MetadataReuse where
-| Eligible : carrier.MetadataReuse
-| Ineligible : carrier.MetadataReuse
-
-/-- [up_streamer_core::carrier::EgressDecoding]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 196:0-201:1
-    Visibility: public -/
-@[discriminant isize]
-inductive carrier.EgressDecoding where
-| Exact : carrier.EgressDecoding
-| Mismatch : carrier.EgressDecoding
-
 /-- [up_streamer_core::carrier::CoverageChange]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 207:0-212:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 175:0-180:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.CoverageChange where
 | Unchanged : carrier.CoverageChange
 | Changed : carrier.CoverageChange
 
-/-- [up_streamer_core::carrier::ConversionEvidence]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 218:0-228:1
-    Visibility: public -/
-@[discriminant isize]
-inductive carrier.ConversionEvidence where
-| Absent : carrier.ConversionEvidence
-| Present :
-  carrier.EgressDecoding →
-  carrier.CoverageChange →
-  carrier.ConversionEvidence
-
 /-- [up_streamer_core::carrier::ProtectionClaim]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 234:0-239:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 186:0-191:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.ProtectionClaim where
 | Claimed : carrier.ProtectionClaim
 | Unclaimed : carrier.ProtectionClaim
 
+/-- [up_streamer_core::carrier::MetadataMode]
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 208:0-219:1 -/
+@[discriminant isize]
+inductive carrier.MetadataMode where
+| Reused : carrier.CoverageChange → carrier.MetadataMode
+| Converted :
+  carrier.CoverageChange →
+  carrier.CoverageChange →
+  carrier.MetadataMode
+| Unsupported : carrier.MetadataMode
+
 /-- [up_streamer_core::carrier::MetadataEvidence]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 256:0-271:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 229:0-233:1
     Visibility: public -/
 structure carrier.MetadataEvidence where
-  reuse : carrier.MetadataReuse
-  raw_decoding : carrier.EgressDecoding
-  raw_coverage : carrier.CoverageChange
-  conversion : carrier.ConversionEvidence
-  declared_change : carrier.CoverageChange
+  mode : carrier.MetadataMode
   claim : carrier.ProtectionClaim
   layout : Std.U32
 
 /-- [up_streamer_core::carrier::CarrierHeader]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 277:0-290:1
-    Visibility: public -/
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 284:0-291:1 -/
 structure carrier.CarrierHeader where
-  source : Std.U64
+  source : up_core.uri.UUri
   id : up_core.uuid.UUID
   ttl_ms : Std.U32
-  envelope : carrier.EnvelopeCheck
+  envelope_valid : Bool
   fields : Std.U8
   token_length : Std.U32
 
 /-- [up_streamer_core::carrier::OpaqueCarrier]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 299:0-303:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 301:0-305:1
     Visibility: public -/
 structure carrier.OpaqueCarrier where
   header : carrier.CarrierHeader
@@ -178,7 +364,7 @@ structure carrier.OpaqueCarrier where
   evidence : carrier.MetadataEvidence
 
 /-- [up_streamer_core::carrier::MetadataSource]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 309:0-314:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 311:0-316:1
     Visibility: public -/
 @[discriminant isize]
 inductive carrier.MetadataSource where
@@ -186,7 +372,7 @@ inductive carrier.MetadataSource where
 | Converted : carrier.MetadataSource
 
 /-- [up_streamer_core::carrier::CarrierPlacement]
-    Source: 'crates/up-streamer-core/src/carrier.rs', lines 331:0-346:1
+    Source: 'crates/up-streamer-core/src/carrier.rs', lines 333:0-348:1
     Visibility: public -/
 structure carrier.CarrierPlacement where
   layout : Std.U32
@@ -284,11 +470,11 @@ structure config.QueuePolicy where
   overflow : config.OverflowStrategy
 
 /-- [up_streamer_core::config::RouteDescriptor]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 202:0-220:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 203:0-221:1
     Visibility: public -/
 structure config.RouteDescriptor (M : Std.Usize) (E : Std.Usize) where
   id : Std.U32
-  source : Std.U64
+  source : up_core.uri.UUri
   path : config.RoutePath
   payload : config.PayloadPolicy E
   limits : config.RouteLimits
@@ -297,12 +483,13 @@ structure config.RouteDescriptor (M : Std.Usize) (E : Std.Usize) where
   monitors : Array (Option Std.U32) M
 
 /-- [up_streamer_core::config::RouteConfigError]
-    Source: 'crates/up-streamer-core/src/config.rs', lines 226:0-241:1
+    Source: 'crates/up-streamer-core/src/config.rs', lines 227:0-244:1
     Visibility: public -/
 @[discriminant isize]
 inductive config.RouteConfigError where
 | RetentionExceedsCapacity : config.RouteConfigError
 | SparseMonitors : config.RouteConfigError
+| InvalidSource : config.RouteConfigError
 | RetentionExceedsStorage : config.RouteConfigError
 | CapacityExceedsStorage : config.RouteConfigError
 | DuplicateId : config.RouteConfigError
@@ -351,7 +538,7 @@ structure forwarding.ForwardAttempt where
   copies : Std.U8
 
 /-- [up_streamer_core::routing::ForwardRoute]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 107:0-109:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 160:0-162:1
     Visibility: public -/
 structure routing.ForwardRoute (M : Std.Usize) (E : Std.Usize) where
   descriptor : config.RouteDescriptor M E
@@ -365,7 +552,7 @@ structure forwarding.FailedSubmit where
   fuel : Std.U8
 
 /-- [up_streamer_core::routing::RouteGate]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 19:0-24:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 26:0-31:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.RouteGate where
@@ -423,7 +610,7 @@ structure queue.QueueEntry where
   frame : carrier.OpaqueCarrier
 
 /-- [up_streamer_core::queue::ForwardQueue]
-    Source: 'crates/up-streamer-core/src/queue.rs', lines 99:0-104:1
+    Source: 'crates/up-streamer-core/src/queue.rs', lines 102:0-107:1
     Visibility: public -/
 structure queue.ForwardQueue (R : Std.Usize) where
   entries : Array (Option queue.QueueEntry) R
@@ -431,12 +618,12 @@ structure queue.ForwardQueue (R : Std.Usize) where
   bound : Std.Usize
 
 /-- [up_streamer_core::queue::{up_streamer_core::queue::ForwardQueue<R>}::new::{closure}]
-    Source: 'crates/up-streamer-core/src/queue.rs', lines 134:46-134:54 -/
+    Source: 'crates/up-streamer-core/src/queue.rs', lines 137:46-137:54 -/
 @[reducible]
 def queue.ForwardQueue.new.closure (R : Std.Usize) := Unit
 
 /-- [up_streamer_core::routing::RouteClosure]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 41:0-51:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 48:0-58:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.RouteClosure where
@@ -444,7 +631,7 @@ inductive routing.RouteClosure where
 | Tripped : Std.Usize → Std.U32 → routing.RouteClosure
 
 /-- [up_streamer_core::routing::RouteError]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 72:0-85:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 79:0-96:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.RouteError where
@@ -453,9 +640,28 @@ inductive routing.RouteError where
 | NotLive : routing.RouteError
 | NotAwaitingRelease : routing.RouteError
 | ForeignCause : routing.RouteError
+| AlreadyInvoked : routing.RouteError
+| NotInvoked : routing.RouteError
+
+/-- [up_streamer_core::routing::SubmitStart]
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 122:0-137:1
+    Visibility: public -/
+@[discriminant isize]
+inductive routing.SubmitStart where
+| Invoked : Std.U32 → forwarding.ForwardAttempt → routing.SubmitStart
+| Discarded : forwarding.ForwardError → routing.SubmitStart
+
+/-- [up_streamer_core::routing::SubmitFinish]
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 144:0-155:1
+    Visibility: public -/
+@[discriminant isize]
+inductive routing.SubmitFinish where
+| Forwarded : routing.SubmitFinish
+| Retained : routing.SubmitFinish
+| Discarded : forwarding.ForwardError → routing.SubmitFinish
 
 /-- [up_streamer_core::routing::ReservationError]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 339:0-344:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 413:0-418:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.ReservationError where
@@ -463,13 +669,13 @@ inductive routing.ReservationError where
 | NotOwner : routing.ReservationError
 
 /-- [up_streamer_core::routing::ReverseReservation]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 370:0-372:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 444:0-446:1
     Visibility: public -/
 structure routing.ReverseReservation where
   holder : Option Std.U64
 
 /-- [up_streamer_core::routing::RouteAdmission]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 435:0-483:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 509:0-557:1
     Visibility: public -/
 @[discriminant isize]
 inductive routing.RouteAdmission where
@@ -498,21 +704,29 @@ inductive routing.RouteAdmission where
   forwarding.ForwardError →
   routing.RouteAdmission
 
+/-- [up_streamer_core::slots::LiveOccurrence]
+    Source: 'crates/up-streamer-core/src/slots.rs', lines 15:0-20:1 -/
+structure slots.LiveOccurrence where
+  ordinal : Std.U64
+  stage : forwarding.SettlementState
+  fuel : Std.U16
+  attempts : Std.U32
+
 /-- [up_streamer_core::slots::ForwardSlot]
-    Source: 'crates/up-streamer-core/src/slots.rs', lines 12:0-19:1 -/
+    Source: 'crates/up-streamer-core/src/slots.rs', lines 36:0-43:1 -/
 @[discriminant isize]
 inductive slots.ForwardSlot where
 | Vacant : slots.ForwardSlot
-| Live : Std.U64 → slots.ForwardSlot
+| Live : slots.LiveOccurrence → slots.ForwardSlot
 | Discarded : Std.U64 → slots.ForwardSlot
 
 /-- [up_streamer_core::slots::SlotLedger]
-    Source: 'crates/up-streamer-core/src/slots.rs', lines 52:0-54:1 -/
+    Source: 'crates/up-streamer-core/src/slots.rs', lines 76:0-78:1 -/
 structure slots.SlotLedger (S : Std.Usize) where
   slots : Array slots.ForwardSlot S
 
 /-- [up_streamer_core::routing::RouteLane]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 564:0-572:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 638:0-646:1 -/
 structure routing.RouteLane (S : Std.Usize) (R : Std.Usize) (M : Std.Usize) (E
   : Std.Usize) where
   route : routing.ForwardRoute M E
@@ -523,43 +737,51 @@ structure routing.RouteLane (S : Std.Usize) (R : Std.Usize) (M : Std.Usize) (E
   next : Std.U64
   internal_fault : Bool
 
+/-- [up_streamer_core::slots::SlotKey]
+    Source: 'crates/up-streamer-core/src/slots.rs', lines 24:0-31:1 -/
+@[discriminant isize]
+inductive slots.SlotKey where
+| Vacant : slots.SlotKey
+| Live : Std.U64 → slots.SlotKey
+| Discarded : Std.U64 → slots.SlotKey
+
 /-- [up_streamer_core::slots::SlotTally]
-    Source: 'crates/up-streamer-core/src/slots.rs', lines 35:0-40:1 -/
+    Source: 'crates/up-streamer-core/src/slots.rs', lines 59:0-64:1 -/
 @[discriminant isize]
 inductive slots.SlotTally where
 | Held : slots.SlotTally
 | Discarded : slots.SlotTally
 
 /-- [up_streamer_core::routing::LaneKey]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 823:0-830:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1083:0-1090:1 -/
 @[discriminant isize]
 inductive routing.LaneKey where
 | Id : Std.U32 → routing.LaneKey
-| Source : Std.U64 → routing.LaneKey
+| Source : up_core.uri.UUri → routing.LaneKey
 | Free : routing.LaneKey
 
 /-- [up_streamer_core::routing::LaneTable]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 834:0-836:1 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1094:0-1096:1 -/
 structure routing.LaneTable (N : Std.Usize) (S : Std.Usize) (R : Std.Usize) (M
   : Std.Usize) (E : Std.Usize) where
   lanes : Array (Option (routing.RouteLane S R M E)) N
 
 /-- [up_streamer_core::routing::{up_streamer_core::routing::LaneTable<N, S, R, M, E>}::new::{closure}]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 859:40-859:48 -/
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1119:40-1119:48 -/
 @[reducible]
 def routing.LaneTable.new.closure (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) :=
 Unit
 
 /-- [up_streamer_core::routing::ValidatedStreamerConfig]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 910:0-918:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1170:0-1178:1
     Visibility: public -/
 structure routing.ValidatedStreamerConfig (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) where
   table : routing.LaneTable N S R M E
 
 /-- [up_streamer_core::routing::UStreamerKernel]
-    Source: 'crates/up-streamer-core/src/routing.rs', lines 1018:0-1027:1
+    Source: 'crates/up-streamer-core/src/routing.rs', lines 1278:0-1287:1
     Visibility: public -/
 structure routing.UStreamerKernel (N : Std.Usize) (S : Std.Usize) (R :
   Std.Usize) (M : Std.Usize) (E : Std.Usize) where

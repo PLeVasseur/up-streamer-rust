@@ -1,0 +1,28 @@
+error[E0432]: unresolved imports `up_streamer_core::CarrierHeader`, `up_streamer_core::ConversionEvidence`, `up_streamer_core::EgressDecoding`, `up_streamer_core::EnvelopeCheck`, `up_streamer_core::MetadataReuse`
+ --> tests/ui/removed_carrier_verdicts.rs:3:5
+  |
+3 |     CarrierHeader, ConversionEvidence, EgressDecoding, EnvelopeCheck, MetadataReuse, OpaqueCarrier,
+  |     ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^ no `MetadataReuse` in the root
+  |     |              |                   |               |
+  |     |              |                   |               no `EnvelopeCheck` in the root
+  |     |              |                   no `EgressDecoding` in the root
+  |     |              no `ConversionEvidence` in the root
+  |     no `CarrierHeader` in the root
+  |
+help: a similar name exists in the module
+  |
+3 -     CarrierHeader, ConversionEvidence, EgressDecoding, EnvelopeCheck, MetadataReuse, OpaqueCarrier,
+3 +     CarrierHeader, ConversionEvidence, EgressDecoding, EnvelopeCheck, MetadataSource, OpaqueCarrier,
+  |
+
+error[E0599]: no associated function or constant named `new` found for struct `OpaqueCarrier` in the current scope
+ --> tests/ui/removed_carrier_verdicts.rs:7:28
+  |
+7 |     let _ = OpaqueCarrier::new;
+  |                            ^^^ associated function or constant not found in `OpaqueCarrier`
+  |
+help: there is a method `ne` with a similar name
+ --> $RUST/core/src/cmp.rs
+  |
+  |     fn ne(&self, other: &Rhs) -> bool {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

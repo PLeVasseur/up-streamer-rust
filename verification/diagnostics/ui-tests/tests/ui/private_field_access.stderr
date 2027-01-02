@@ -1,8 +1,14 @@
-error[E0616]: field `header` of struct `OpaqueCarrier` is private
-  --> tests/ui/private_field_access.rs:30:13
+error[E0616]: field `layout` of struct `MetadataEvidence` is private
+  --> tests/ui/private_field_access.rs:26:14
    |
-30 |     carrier.header.id = UUID::NIL;
-   |             ^^^^^^ private field
+26 |     evidence.layout = 7;
+   |              ^^^^^^ private field
+
+error[E0616]: field `header` of struct `OpaqueCarrier` is private
+  --> tests/ui/private_field_access.rs:30:26
+   |
+30 |     let _ = &mut carrier.header;
+   |                          ^^^^^^ private field
 
 error[E0616]: field `members` of struct `RetryCodes` is private
   --> tests/ui/private_field_access.rs:33:11

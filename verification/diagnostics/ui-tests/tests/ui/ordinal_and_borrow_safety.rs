@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+use up_core::UUri;
 use up_streamer_core::{
     CarrierLeg, ForwardError, ForwardQueue, LoanAccess, LossCounters, OpaqueCarrier,
     OverflowStrategy, PayloadPolicy, QueuePolicy, RetryCodes, RetryPolicy, RouteDescriptor,
@@ -12,7 +13,7 @@ fn anonymous_release_rejected(kernel: &mut UStreamerKernel<2, 4, 2, 1, 1>) {
 fn monitor_capacity_mismatch_rejected(config: &mut ValidatedStreamerConfig<2, 4, 2, 1, 1>) {
     let two_monitors = RouteDescriptor::<2, 1> {
         id: 1,
-        source: 10,
+        source: UUri::local(10, 1, 1, 0x8001).unwrap(),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,

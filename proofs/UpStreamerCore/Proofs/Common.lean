@@ -6,15 +6,14 @@ import UPProtocol.Spec.Execution.Streamer
 # Abstraction layer between the extracted `up_streamer_core` model and the frozen spec
 
 The Rust kernel never reads payload bytes: a binding describes each frame through evidence it already holds.
-`CarrierMatches key r f c` states that carrier `c` is the faithful description of frame `f`
-for route `r`, and `RouteMatches key ρ r` that the validated route `ρ` describes the spec
-route `r`. Reserved addresses are compared through a key `key : Uri → U64`. A `Uri` carries an
-unbounded host string, so no key is injective; each theorem that compares two addresses assumes
-only that the key separates the pair it compares (`key u = key v → u = v`), which a concrete
-binding satisfies. Every deployment capacity (`M` monitors, `E` encodings, and later `S` slots, `R`
-reservations and `N` routes) is universally quantified.
-Every refinement theorem quantifies over all frames, routes and keys satisfying these
-relations; no theorem excludes a bad clock, a closed gate or a saturated counter.
+`UriMatches ru su` states that the Rust `up_core::UUri` carries the exact UTF-8 authority bytes,
+packed entity `(instanceId, service)`, major version, and resource ID of the spec `Uri` (with no
+lossy hash key or injectivity hypothesis). `CarrierMatches r f c` states that carrier `c` is the
+faithful description of frame `f` for route `r`, and `RouteMatches ρ r` that the validated route
+`ρ` describes the spec route `r`. Every deployment capacity (`M` monitors, `E` encodings, and
+later `S` slots, `R` reservations and `N` routes) is universally quantified.
+Every refinement theorem quantifies over all frames and routes satisfying these relations; no
+theorem excludes a bad clock, a closed gate or a saturated counter.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -25,6 +24,7 @@ namespace UpStreamerCoreProofs
 
 deriving instance DecidableEq for up_core.status.UCode
 deriving instance DecidableEq for carrier.NativeIdentity
+deriving instance DecidableEq for forwarding.SettlementState
 
 /-! ## Enumeration abstractions -/
 
@@ -38,21 +38,6 @@ def absAccess : carrier.LoanAccess → NativePath
   | .Held => .held
   | .SourceAccess => .sourceAccess
   | .Invalid => .invalid
-
-/-- Envelope test result as the spec boolean. -/
-def isValid : carrier.EnvelopeCheck → Bool
-  | .Valid => true
-  | .Invalid => false
-
-/-- Reuse eligibility as the spec boolean. -/
-def isEligible : carrier.MetadataReuse → Bool
-  | .Eligible => true
-  | .Ineligible => false
-
-/-- Exact decoding as the spec boolean. -/
-def isExact : carrier.EgressDecoding → Bool
-  | .Exact => true
-  | .Mismatch => false
 
 /-- Covered-input change as the spec boolean. -/
 def isChanged : carrier.CoverageChange → Bool
@@ -179,7 +164,19 @@ def lsbWord (u : up_core.uuid.UUID) : Std.U64 :=
 def isUProtocolModel (u : up_core.uuid.UUID) : Bool :=
   (msbWord u).val / 4096 % 16 == 7 && (lsbWord u).val / 2 ^ 62 == 2
 
-/-! ## Carrier and route relations -/
+/-! ## Full URI, carrier and route relations -/
+
+/-- Full structural agreement between an `up_core::UUri` and a spec `Uri`, replacing any lossy
+address key or injectivity assumption. -/
+structure UriMatches (ru : up_core.uri.UUri) (su : Uri) : Prop where
+  hostLen : ru.authority_field.byte_len.val = su.host.toUTF8.size
+  hostLenLe : ru.authority_field.byte_len.val ≤ 128
+  hostBytes : ∀ i, i < su.host.toUTF8.size →
+    (ru.authority_field.octets.val[i]?).map (·.val) = some (su.host.toUTF8.data[i]!.toNat)
+  entity : ru.entity_field.packed.val = su.instanceId.toNat * 65536 + su.service.toNat
+  major : ru.major_field.val = su.major.toNat
+  resource : ru.resource_field.val = su.resource.toNat
+  valid : up_core.uri.UUri.impl.is_valid ru = ok su.valid
 
 /-- Payload description relation. -/
 inductive BodyMatches : carrier.CarrierBody → Payload → Prop where
@@ -189,41 +186,48 @@ inductive BodyMatches : carrier.CarrierBody → Payload → Prop where
   | loaned (n x i : Std.U64) (storage : Nat) :
       BodyMatches (.Loaned n x i) (.native n.val x.val i.val storage)
 
-/-- Conversion evidence relation under the route's bound semantics. -/
-inductive ConversionMatches (r : Route) (f : Frame) :
-    carrier.ConversionEvidence → Option Bytes → Prop where
-  | absent : ConversionMatches r f .Absent none
-  | present (d : carrier.EgressDecoding) (cov : carrier.CoverageChange) (out : Bytes) :
-      isExact d = conversionSound r.semantics r f out →
+/-- Checked metadata-evidence relation under the route's bound semantics. -/
+inductive MetadataMatches (r : Route) (f : Frame) : carrier.MetadataEvidence → Prop where
+  | reused (cov : carrier.CoverageChange) (claim : carrier.ProtectionClaim) (layout : Std.U32) :
+      useRaw r.semantics r f = true →
+      isChanged cov =
+        r.semantics.coveredInputChanged f.layout f.metadata.raw r.outputLayout f.metadata.raw →
+      isClaimed claim = f.claimed →
+      layout.val = f.layout →
+      MetadataMatches r f ⟨.Reused cov, claim, layout⟩
+  | converted (cov decl : carrier.CoverageChange) (claim : carrier.ProtectionClaim)
+      (layout : Std.U32) (out : Bytes) :
+      useRaw r.semantics r f = false →
+      f.metadata.conversion = some out →
+      conversionSound r.semantics r f out = true →
       isChanged cov = r.semantics.coveredInputChanged f.layout f.metadata.raw r.outputLayout out →
-      ConversionMatches r f (.Present d cov) (some out)
+      isChanged decl = f.metadata.changed →
+      isClaimed claim = f.claimed →
+      layout.val = f.layout →
+      MetadataMatches r f ⟨.Converted cov decl, claim, layout⟩
+  | unsupported (claim : carrier.ProtectionClaim) (layout : Std.U32) :
+      metadataOK r.semantics r f = false →
+      isClaimed claim = f.claimed →
+      layout.val = f.layout →
+      MetadataMatches r f ⟨.Unsupported, claim, layout⟩
 
 /-- `c` is the binding's faithful description of frame `f` on route `r`. -/
-structure CarrierMatches (key : Uri → Std.U64) (r : Route) (f : Frame)
-    (c : carrier.OpaqueCarrier) : Prop where
-  source : c.header.source = key f.source
+structure CarrierMatches (r : Route) (f : Frame) (c : carrier.OpaqueCarrier) : Prop where
+  source : UriMatches c.header.source f.source
   high : (msbWord c.header.id).val = f.id.high.toNat
   low : (lsbWord c.header.id).val = f.id.low.toNat
   idValid : f.id.valid = true
   ttl : c.header.ttl_ms.val = f.ttl.toNat
-  envelope : isValid c.header.envelope = envelope f
+  envelope : c.header.envelope_valid = envelope f
   fields : c.header.fields.val = width f
   token : c.header.token_length.val = (f.token.getD []).length
   body : BodyMatches c.payload f.payload
-  reuse : isEligible c.evidence.reuse = f.metadata.reusable
-  rawExact : isExact c.evidence.raw_decoding = conversionSound r.semantics r f f.metadata.raw
-  rawChanged : isChanged c.evidence.raw_coverage =
-    r.semantics.coveredInputChanged f.layout f.metadata.raw r.outputLayout f.metadata.raw
-  conversion : ConversionMatches r f c.evidence.conversion f.metadata.conversion
-  declared : isChanged c.evidence.declared_change = f.metadata.changed
-  claim : isClaimed c.evidence.claim = f.claimed
-  layout : c.evidence.layout.val = f.layout
+  evidence : MetadataMatches r f c.evidence
 
 /-- The validated route `ρ` describes the spec route `r`. -/
-structure RouteMatches {M E : Std.Usize} (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E)
-    (r : Route) : Prop where
+structure RouteMatches {M E : Std.Usize} (ρ : routing.ForwardRoute M E) (r : Route) : Prop where
   id : ρ.descriptor.id.val = r.id
-  source : ρ.descriptor.source = key r.source
+  source : UriMatches ρ.descriptor.source r.source
   concrete : r.source.concrete = true
   ingress : absLeg ρ.descriptor.path.ingress = r.ingress
   egress : absLeg ρ.descriptor.path.egress = r.egress
@@ -275,6 +279,20 @@ theorem u32_saturating_add_exact (x y : Std.U32) (h : x.val + y.val < 2 ^ 32) :
   simp only [core.num.U32.saturating_add, UScalar.saturating_add]
   simp only [UScalar.val, BitVec.toNat_ofNat, UScalar.max_def, UScalarTy.numBits] at *
   rw [Nat.min_eq_right (by omega), Nat.mod_eq_of_lt h]
+
+theorem u16_saturating_add_exact (x y : Std.U16) (h : x.val + y.val < 2 ^ 16) :
+    (core.num.U16.saturating_add x y).val = x.val + y.val := by
+  simp only [core.num.U16.saturating_add, UScalar.saturating_add]
+  simp only [UScalar.val, BitVec.toNat_ofNat, UScalar.max_def, UScalarTy.numBits] at *
+  rw [Nat.min_eq_right (by omega), Nat.mod_eq_of_lt h]
+
+theorem u16_saturating_sub_one (x : Std.U16) :
+    (core.num.U16.saturating_sub x 1#u16).val = x.val - 1 := by
+  simp only [core.num.U16.saturating_sub, UScalar.saturating_sub]
+  have hx := x.hBounds
+  show (BitVec.ofNat _ (max 0 (x.val - (1#u16 : Std.U16).val))).toNat = _
+  rw [BitVec.toNat_ofNat, Nat.zero_max, Nat.mod_eq_of_lt (lt_of_le_of_lt (Nat.sub_le _ _) hx)]
+  rfl
 
 theorem u8_saturating_add_exact (x y : Std.U8) (h : x.val + y.val < 2 ^ 8) :
     (core.num.U8.saturating_add x y).val = x.val + y.val := by

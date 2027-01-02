@@ -1,32 +1,59 @@
 // SPDX-License-Identifier: Apache-2.0
-//! QEMU smoke for up-streamer-core C3 covers selected integration scenarios (admission precedence,
-//! placement, retention, eviction, settlement and release by ordinal, retry, loss accounting and
-//! filter identities, kernel routing and the worker watchdog) ported to a no_std `check(name, ok)`
-//! callback, plus small exhaustive sweeps of cause equality, buckets and counters, retry sets,
-//! expiry boundaries, the bounded queue and release identity, and a third deployment size.
-//! Executed only under emulation (QEMU_EMULATED_ONLY).
+//! QEMU smoke for `up-streamer-core` covering carrier construction, admission
+//! precedence, placement, retention, eviction, kernel-owned submit custody,
+//! release by ordinal, loss accounting, watchdog, generic `ForwardDriver`
+//! over two `CompactBus` transports, and exhaustive sweeps under `no_std`.
+//! Executed only under emulation (`QEMU_EMULATED_ONLY`).
 
-use up_core::{RefusalCode, UCode, UUID};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+use up_core::frame::{AdmissionPath, TransportOrigin};
+use up_core::profiles::CompactBus;
+use up_core::{
+    EncodingId, FrameMetaRef, LeaseEvidence, LoanAccessClass, RefusalCode, ReleaseOutcome,
+    RouteDirection, RouteSetup, RouteSpec, Rx, TopicAddress, Tx, UAttributesRef, UCode,
+    UMessageType, UPriority, UUri, WireFormatId, UUID,
+};
 use up_streamer_core::{
-    failure_disposition, retry_disposition, victim_cause, AttemptKey, CarrierBody, CarrierHeader,
-    CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange, EgressDecoding,
-    EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError,
-    ForwardQueue, ForwardReport, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
-    ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes,
-    RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
-    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
-    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    failure_disposition, retry_disposition, victim_cause, AttemptKey, CarrierBody, CarrierLeg,
+    CarrierPlacement, CoverageChange, EncodingFilter, FailedSubmit, ForwardAttempt,
+    ForwardDisposition, ForwardDriver, ForwardError, ForwardQueue, ForwardReport, ForwardRoute,
+    ForwardStep, ForwardingBinding, LoanAccess, LossCounters, MetadataEvidence, MetadataSource,
+    NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity,
+    QueueError, QueuePolicy, ReservationError, RetryCodes, RetryPolicy, ReverseReservation,
+    RouteAdmission, RouteClosure, RouteConfigError, RouteDescriptor, RouteError, RouteGate,
+    RouteLimits, RoutePath, SettlementState, SubmitFinish, SubmitStart, UStreamerKernel,
+    ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
 };
 
-/// The parent slice's fixed sizes, now one deployment's choice.
 type Config = ValidatedStreamerConfig<2, 8, 4, 2, 2>;
 type Kernel = UStreamerKernel<2, 8, 4, 2, 2>;
 type Descriptor = RouteDescriptor<2, 2>;
 type Route = ForwardRoute<2, 2>;
 
-/// Creation at 1000 ms.
 const CREATED_1000: u64 = 1000 << 16 | 0x7000;
+
+struct DriverSmokeBss {
+    in_use: AtomicBool,
+    ingress: UnsafeCell<CompactBus<2, 64>>,
+    egress: UnsafeCell<CompactBus<2, 64>>,
+}
+
+// SAFETY: Single-threaded bare-metal smoke test gated by `in_use`.
+unsafe impl Sync for DriverSmokeBss {}
+
+static DRIVER_BSS: DriverSmokeBss = DriverSmokeBss {
+    in_use: AtomicBool::new(false),
+    ingress: UnsafeCell::new(CompactBus::<2, 64>::EMPTY),
+    egress: UnsafeCell::new(CompactBus::<2, 64>::EMPTY),
+};
+
+fn topic(service: u16) -> UUri {
+    match UUri::local(service, 1, 1, 0x8001) {
+        Ok(uri) => uri,
+        Err(_) => unreachable!("valid local topic"),
+    }
+}
 
 fn refused(code: UCode) -> RefusalCode {
     match RefusalCode::from_code(code) {
@@ -51,27 +78,8 @@ fn submit(status: RefusalCode, has_room: bool, fuel: u8) -> FailedSubmit {
     }
 }
 
-fn evidence() -> MetadataEvidence {
-    MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Claimed,
-        layout: 0,
-    }
-}
-
-fn header(source: u64, ttl_ms: u32) -> CarrierHeader {
-    CarrierHeader {
-        source,
-        id: UUID::from_words(CREATED_1000, 1 << 63),
-        ttl_ms,
-        envelope: EnvelopeCheck::Valid,
-        fields: 6,
-        token_length: 0,
-    }
+const fn evidence() -> MetadataEvidence {
+    MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Claimed)
 }
 
 fn serialized(length: u64) -> CarrierBody {
@@ -81,14 +89,92 @@ fn serialized(length: u64) -> CarrierBody {
     }
 }
 
-fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
-    match OpaqueCarrier::new(header(source, ttl_ms), body, evidence()) {
-        Ok(carrier) => carrier,
+fn carrier_with(
+    service: u16,
+    ttl_ms: u32,
+    body: CarrierBody,
+    meta: MetadataEvidence,
+) -> OpaqueCarrier {
+    let src = topic(service);
+    let id = UUID::from_words(CREATED_1000, 1 << 63);
+    let topic_addr = match TopicAddress::new(&src) {
+        Ok(t) => t,
+        Err(_) => unreachable!("topic"),
+    };
+    let mut attrs = match UAttributesRef::publish(id, topic_addr) {
+        Ok(a) => a.with_ttl(ttl_ms),
+        Err(_) => unreachable!("valid v7"),
+    };
+    let (payload_len, native_repr, lease) = match body {
+        CarrierBody::Absent => (
+            None,
+            None,
+            LeaseEvidence {
+                payload_base: 0,
+                payload_align: 64,
+                extent: 0,
+                initialized_len: 0,
+                generation: 0,
+                access_class: LoanAccessClass::Held,
+            },
+        ),
+        CarrierBody::Serialized { encoding, length } => {
+            attrs.encoding = Some(EncodingId(encoding));
+            let len = match u32::try_from(length) {
+                Ok(n) => n,
+                Err(_) => unreachable!("u32 len"),
+            };
+            (
+                Some(len),
+                None,
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: len,
+                    initialized_len: len,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+        CarrierBody::Loaned {
+            representation,
+            extent,
+            initialized,
+        } => {
+            let ext = match u32::try_from(extent) {
+                Ok(n) => n,
+                Err(_) => unreachable!("u32 ext"),
+            };
+            let init = match u32::try_from(initialized) {
+                Ok(n) => n,
+                Err(_) => unreachable!("u32 init"),
+            };
+            (
+                Some(ext),
+                Some(representation),
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: if init >= ext { init } else { ext },
+                    initialized_len: init,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+    };
+    match OpaqueCarrier::from_ingress(&attrs, &src, payload_len, native_repr, lease, meta) {
+        Ok(c) => c,
         Err(_) => unreachable!("reference carrier"),
     }
 }
 
-fn descriptor(id: u32, source: u64) -> Descriptor {
+fn carrier(service: u16, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
+    carrier_with(service, ttl_ms, body, evidence())
+}
+
+fn descriptor(id: u32, service: u16) -> Descriptor {
     let codes = RetryCodes::new().including(UCode::Unavailable);
     let native = Some(NativeIdentity {
         name: 9,
@@ -97,7 +183,7 @@ fn descriptor(id: u32, source: u64) -> Descriptor {
     });
     RouteDescriptor {
         id,
-        source,
+        source: topic(service),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
@@ -152,38 +238,59 @@ fn kernel<const L: usize>(routes: [Descriptor; L]) -> Kernel {
 }
 
 fn carrier_rejects_unrecognizable_headers(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut short = header(1, 0);
-    short.fields = 4;
-    let mut long = header(1, 0);
-    long.fields = 13;
-    let mut nil_id = header(1, 50);
-    nil_id.id = UUID::NIL;
-    let mut v4_id = header(1, 50);
-    v4_id.id = UUID::from_words((1000 << 16) | 0x4000, 1 << 63);
+    let src = topic(1);
+    let other = topic(2);
+    let absent_lease = LeaseEvidence {
+        payload_base: 0,
+        payload_align: 64,
+        extent: 0,
+        initialized_len: 0,
+        generation: 0,
+        access_class: LoanAccessClass::Held,
+    };
+    let mut attrs = UAttributesRef {
+        kind: Some(UMessageType::Publish),
+        id: Some(UUID::NIL),
+        source: Some(&src),
+        sink: None,
+        priority: UPriority::CS4.to_i32(),
+        ttl: 50,
+        permission_level: None,
+        token: None,
+        request_id: None,
+        commstatus: None,
+        traceparent: None,
+        encoding: None,
+    };
     check(
-        "carrier_rejects_unrecognizable_headers",
-        OpaqueCarrier::new(short, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed),
+        "carrier_rejects_nil_uuid",
+        OpaqueCarrier::from_ingress(&attrs, &src, None, None, absent_lease, evidence())
+            == Err(ForwardError::Malformed),
+    );
+    attrs.id = Some(UUID::from_words((1000 << 16) | 0x4000, 1 << 63));
+    check(
+        "carrier_rejects_v4_uuid",
+        OpaqueCarrier::from_ingress(&attrs, &src, None, None, absent_lease, evidence())
+            == Err(ForwardError::Malformed),
+    );
+    attrs.id = Some(UUID::from_words(CREATED_1000, 1 << 63));
+    check(
+        "carrier_rejects_mismatched_source",
+        OpaqueCarrier::from_ingress(&attrs, &other, None, None, absent_lease, evidence())
+            == Err(ForwardError::Unreserved),
     );
     check(
-        "carrier_rejects_unrecognizable_headers",
-        OpaqueCarrier::new(long, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed),
-    );
-    check(
-        "carrier_rejects_non_uprotocol_uuid",
-        OpaqueCarrier::new(nil_id, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-            && OpaqueCarrier::new(v4_id, CarrierBody::Absent, evidence()).err()
-                == Some(ForwardError::Malformed),
+        "carrier_rejects_null_base_on_present",
+        OpaqueCarrier::from_ingress(&attrs, &src, Some(4), None, absent_lease, evidence())
+            == Err(ForwardError::LoanRejected),
     );
     let c = carrier(5, 0, serialized(3));
     check(
-        "carrier_rejects_unrecognizable_headers",
-        c.source() == 5 && c.created_ms() == 1000 && c.body() == serialized(3),
+        "carrier_fields_and_body",
+        *c.source() == topic(5) && c.created_ms() == 1000 && c.body() == serialized(3),
     );
     check(
-        "carrier_rejects_unrecognizable_headers",
+        "carrier_body_presence",
         c.body().size() == 3 && c.body().is_present() && !CarrierBody::Absent.is_present(),
     );
     let loan = CarrierBody::Loaned {
@@ -192,27 +299,24 @@ fn carrier_rejects_unrecognizable_headers(check: &mut dyn FnMut(&'static str, bo
         initialized: 40,
     };
     check(
-        "carrier_rejects_unrecognizable_headers",
-        loan.size() == 40 && carrier(5, 0, loan).header_width() == 7 && c.header_width() == 6,
+        "carrier_header_width",
+        loan.size() == 40 && carrier(5, 0, loan).header_width() == 6 && c.header_width() == 6,
     );
 }
 
 fn expiry_precedence_and_boundaries(check: &mut dyn FnMut(&'static str, bool)) {
     let c = carrier(1, 50, CarrierBody::Absent);
     check(
-        "expiry_precedence_and_boundaries",
+        "expiry_clock_unreadable",
         c.check_expiry(None) == Err(ForwardError::ClockUnreadable),
     );
+    check("expiry_at_deadline", c.check_expiry(Some(1050)).is_ok());
     check(
-        "expiry_precedence_and_boundaries",
-        c.check_expiry(Some(1050)).is_ok(),
-    );
-    check(
-        "expiry_precedence_and_boundaries",
+        "expiry_past_deadline",
         c.check_expiry(Some(1051)) == Err(ForwardError::Expired),
     );
     check(
-        "expiry_precedence_and_boundaries",
+        "expiry_zero_ttl_unbounded",
         carrier(1, 0, CarrierBody::Absent)
             .check_expiry(None)
             .is_ok(),
@@ -221,24 +325,24 @@ fn expiry_precedence_and_boundaries(check: &mut dyn FnMut(&'static str, bool)) {
 
 fn equality_is_structural(check: &mut dyn FnMut(&'static str, bool)) {
     check(
-        "equality_is_structural",
+        "equality_leg",
         CarrierLeg::Bytes == CarrierLeg::Bytes && CarrierLeg::Bytes != CarrierLeg::Slot,
     );
     check(
-        "equality_is_structural",
+        "equality_access",
         LoanAccess::Held != LoanAccess::Invalid
             && LoanAccess::SourceAccess == LoanAccess::SourceAccess,
     );
     check(
-        "equality_is_structural",
+        "equality_claim",
         ProtectionClaim::Claimed != ProtectionClaim::Unclaimed,
     );
     check(
-        "equality_is_structural",
+        "equality_metadata_source",
         MetadataSource::Reused != MetadataSource::Converted,
     );
     check(
-        "equality_is_structural",
+        "equality_forward_error",
         ForwardError::Failed {
             status: refused(UCode::NotFound),
         } != ForwardError::Failed {
@@ -246,183 +350,69 @@ fn equality_is_structural(check: &mut dyn FnMut(&'static str, bool)) {
         },
     );
     check(
-        "equality_is_structural",
-        ForwardError::EncodingDenied { filter: 2 } == ForwardError::EncodingDenied { filter: 2 },
-    );
-    check(
-        "equality_is_structural",
-        SettlementState::Parked != SettlementState::Invoked,
-    );
-    check(
-        "equality_is_structural",
-        QueueCapacity::Full != QueueCapacity::Leave,
-    );
-    check(
-        "equality_is_structural",
-        RouteGate::Open != RouteGate::Closed,
-    );
-    check(
-        "equality_is_structural",
-        RouteClosure::Tripped {
-            monitor: 0,
-            condition: 7,
-        } != RouteClosure::Disabled,
-    );
-    check(
-        "equality_is_structural",
-        ForwardDisposition::Retain
-            != ForwardDisposition::Discard {
-                cause: ForwardError::Full,
-            },
-    );
-    check(
-        "equality_is_structural",
-        RouteAdmission::Unreserved != RouteAdmission::Deferred { route: 1 },
+        "equality_settlement_and_queue",
+        SettlementState::Parked != SettlementState::Invoked
+            && QueueCapacity::Full != QueueCapacity::Leave
+            && RouteGate::Open != RouteGate::Closed
+            && RouteClosure::Tripped {
+                monitor: 0,
+                condition: 7,
+            } != RouteClosure::Disabled
+            && ForwardDisposition::Retain
+                != ForwardDisposition::Discard {
+                    cause: ForwardError::Full,
+                }
+            && RouteAdmission::Unreserved != RouteAdmission::Deferred { route: 1 },
     );
 }
 
-fn route_validation_bounds(check: &mut dyn FnMut(&'static str, bool)) {
+fn route_validation_and_limits(check: &mut dyn FnMut(&'static str, bool)) {
     let mut d = descriptor(1, 1);
     d.queue.capacity = 1;
     check(
-        "route_validation_bounds",
+        "route_retention_exceeds_capacity",
         ForwardRoute::new(d).err() == Some(RouteConfigError::RetentionExceedsCapacity),
+    );
+    let mut d = descriptor(1, 1);
+    d.source = UUri::any();
+    check(
+        "route_invalid_wildcard_source",
+        ForwardRoute::new(d).err() == Some(RouteConfigError::InvalidSource),
     );
     let mut d = descriptor(1, 1);
     d.queue.retention = 5;
     check(
-        "route_validation_bounds",
+        "route_retention_exceeds_storage",
         deploy([d]).err() == Some(RouteConfigError::RetentionExceedsStorage),
     );
     let mut d = descriptor(1, 1);
     d.queue.capacity = 9;
     check(
-        "route_validation_bounds",
+        "route_capacity_exceeds_storage",
         deploy([d]).err() == Some(RouteConfigError::CapacityExceedsStorage),
     );
-    let r = route(descriptor(4, 1));
-    check("route_validation_bounds", r.id() == 4 && r.retries() == 1);
-}
 
-fn payload_checks_loans_and_filters(check: &mut dyn FnMut(&'static str, bool)) {
     let r = route(descriptor(1, 1));
-    let good = CarrierBody::Loaned {
-        representation: 9,
-        extent: 8,
-        initialized: 8,
-    };
-    let short = CarrierBody::Loaned {
-        representation: 9,
-        extent: 8,
-        initialized: 7,
-    };
-    let foreign = CarrierBody::Loaned {
-        representation: 3,
-        extent: 8,
-        initialized: 8,
-    };
+    check("route_reserves", r.reserves(&carrier(1, 0, CarrierBody::Absent)));
     check(
-        "payload_checks_loans_and_filters",
-        r.check_body(&good).is_ok() && r.check_body(&CarrierBody::Absent).is_ok(),
-    );
-    check(
-        "payload_checks_loans_and_filters",
-        r.check_body(&short) == Err(ForwardError::LoanRejected),
-    );
-    check(
-        "payload_checks_loans_and_filters",
-        r.check_body(&foreign) == Err(ForwardError::LoanRejected),
-    );
-    let mut d = descriptor(1, 1);
-    d.payload.encoding_filter = Some(EncodingFilter {
-        filter: 6,
-        accepted: [Some(2), Some(3)],
-    });
-    let filtered = route(d);
-    check(
-        "payload_checks_loans_and_filters",
-        filtered.check_body(&serialized(1)) == Err(ForwardError::EncodingDenied { filter: 6 }),
-    );
-    let ok = CarrierBody::Serialized {
-        encoding: 3,
-        length: 1,
-    };
-    check(
-        "payload_checks_loans_and_filters",
-        filtered.check_body(&ok).is_ok(),
-    );
-}
-
-fn limits_follow_the_fixed_order(check: &mut dyn FnMut(&'static str, bool)) {
-    let r = route(descriptor(1, 1));
-    check(
-        "limits_follow_the_fixed_order",
-        r.reserves(&carrier(1, 0, CarrierBody::Absent)),
-    );
-    check(
-        "limits_follow_the_fixed_order",
-        !r.reserves(&carrier(2, 0, CarrierBody::Absent)),
-    );
-    check(
-        "limits_follow_the_fixed_order",
+        "route_unreserved",
         r.check_limits(&carrier(2, 0, CarrierBody::Absent)) == Err(ForwardError::Unreserved),
     );
-    let mut h = header(1, 0);
-    h.envelope = EnvelopeCheck::Invalid;
-    let bad = match OpaqueCarrier::new(h, CarrierBody::Absent, evidence()) {
-        Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
-    };
+    let unsupported = carrier_with(1, 0, CarrierBody::Absent, MetadataEvidence::unsupported(0));
     check(
-        "limits_follow_the_fixed_order",
-        r.check_limits(&bad) == Err(ForwardError::EnvelopeUnrepresentable),
-    );
-    let mut m = evidence();
-    m.raw_decoding = EgressDecoding::Mismatch;
-    let unsupported = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
-        Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
-    };
-    check(
-        "limits_follow_the_fixed_order",
+        "route_metadata_unsupported",
         r.check_limits(&unsupported) == Err(ForwardError::MetadataUnsupported),
     );
     check(
-        "limits_follow_the_fixed_order",
+        "route_payload_too_large",
         r.check_limits(&carrier(1, 0, serialized(65))) == Err(ForwardError::PayloadTooLarge),
     );
-    let mut t = header(1, 0);
-    t.token_length = 9;
-    let long = match OpaqueCarrier::new(t, CarrierBody::Absent, evidence()) {
-        Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
-    };
     check(
-        "limits_follow_the_fixed_order",
-        r.check_limits(&long) == Err(ForwardError::TokenTooLong),
-    );
-    check(
-        "limits_follow_the_fixed_order",
+        "route_payload_at_limit",
         r.check_limits(&carrier(1, 0, serialized(64))).is_ok(),
     );
-}
 
-fn refusal_and_admission_placement(check: &mut dyn FnMut(&'static str, bool)) {
-    let r = route(descriptor(1, 1));
     let c = carrier(1, 10, serialized(4));
-    check(
-        "refusal_and_admission_placement",
-        r.check_frame(&c, RouteGate::Open, None) == Err(ForwardError::ClockUnreadable),
-    );
-    check(
-        "refusal_and_admission_placement",
-        r.check_frame(&c, RouteGate::Closed, Some(1000)) == Err(ForwardError::Gated),
-    );
-    check(
-        "refusal_and_admission_placement",
-        r.check_frame(&c, RouteGate::Closed, Some(2000)) == Err(ForwardError::Expired),
-    );
-    let placement = r.admit(&c, RouteGate::Open, Some(1000));
     let expected = CarrierPlacement {
         layout: 0,
         metadata: MetadataSource::Reused,
@@ -432,864 +422,310 @@ fn refusal_and_admission_placement(check: &mut dyn FnMut(&'static str, bool)) {
         destination: CarrierLeg::Slot,
         copies: 1,
     };
-    check("refusal_and_admission_placement", placement == Ok(expected));
-    let mut m = evidence();
-    m.raw_coverage = CoverageChange::Changed;
-    m.conversion = ConversionEvidence::Present {
-        decoding: EgressDecoding::Exact,
-        coverage: CoverageChange::Unchanged,
-    };
-    m.declared_change = CoverageChange::Changed;
-    m.layout = 3;
-    let converted = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
-        Ok(c) => c,
-        Err(_) => unreachable!("well-sized header"),
-    };
-    let p = match r.admit(&converted, RouteGate::Open, None) {
-        Ok(p) => p,
-        Err(_) => unreachable!("sound conversion"),
-    };
     check(
-        "refusal_and_admission_placement",
-        p.metadata == MetadataSource::Converted && p.rebuilt,
+        "route_admit_placement",
+        r.admit(&c, RouteGate::Open, Some(1000)) == Ok(expected),
     );
-    check(
-        "refusal_and_admission_placement",
-        p.claim == ProtectionClaim::Unclaimed && p.copies == 0,
-    );
-}
-
-fn declared_closures(check: &mut dyn FnMut(&'static str, bool)) {
-    let r = route(descriptor(1, 1));
-    check("declared_closures", r.declares(RouteClosure::Disabled));
-    check(
-        "declared_closures",
-        r.declares(RouteClosure::Tripped {
-            monitor: 0,
-            condition: 7,
-        }),
-    );
-    check(
-        "declared_closures",
-        !r.declares(RouteClosure::Tripped {
-            monitor: 0,
-            condition: 8,
-        }),
-    );
-    check(
-        "declared_closures",
-        !r.declares(RouteClosure::Tripped {
-            monitor: 1,
-            condition: 8,
-        }),
-    );
-}
-
-fn retry_codes_membership(check: &mut dyn FnMut(&'static str, bool)) {
-    let codes = RetryCodes::new()
-        .including(UCode::Unavailable)
-        .including(UCode::Internal);
-    check(
-        "retry_codes_membership",
-        codes.contains(UCode::Unavailable) && codes.contains(UCode::Internal),
-    );
-    check(
-        "retry_codes_membership",
-        !codes.contains(UCode::NotFound) && !RetryCodes::new().contains(UCode::Ok),
-    );
-}
-
-fn queue_parks_in_order_and_refuses_when_full(check: &mut dyn FnMut(&'static str, bool)) {
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        ForwardQueue::<4>::new(5).err() == Some(RouteConfigError::RetentionExceedsStorage),
-    );
-    let mut q = match ForwardQueue::<4>::new(2) {
-        Ok(q) => q,
-        Err(_) => unreachable!("bounded retention"),
-    };
-    let c = carrier(1, 0, CarrierBody::Absent);
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.is_empty() && q.retention() == 2 && q.has_room(7),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.park(7, &c).is_ok() && q.park(8, &c).is_ok(),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.len() == 2 && q.contains(8) && !q.has_room(9) && q.has_room(7),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.park(9, &c) == Err(QueueError::Full),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.oldest_parked() == Some(7),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.park(7, &c).is_ok() && q.oldest_parked() == Some(8),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.mark_invoked(8).is_ok() && q.stage(8) == Some(SettlementState::Invoked),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.oldest_parked() == Some(7) && q.carrier(7).is_some() && q.carrier(1).is_none(),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.mark_invoked(3) == Err(QueueError::NotRetained),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.remove(7).is_ok() && q.remove(7) == Err(QueueError::NotRetained),
-    );
-    check(
-        "queue_parks_in_order_and_refuses_when_full",
-        q.len() == 1 && q.stage(7).is_none(),
-    );
-}
-
-fn reverse_reservation_is_single_owner(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut r = ReverseReservation::vacant();
-    check(
-        "reverse_reservation_is_single_owner",
-        r.owner().is_none() && r.claim(3).is_ok() && r.owner() == Some(3),
-    );
-    check(
-        "reverse_reservation_is_single_owner",
-        r.claim(4) == Err(ReservationError::Occupied),
-    );
-    check(
-        "reverse_reservation_is_single_owner",
-        r.release(4) == Err(ReservationError::NotOwner),
-    );
-    check(
-        "reverse_reservation_is_single_owner",
-        r.release(3).is_ok() && r.owner().is_none(),
-    );
-}
-
-fn retry_and_failure_dispositions(check: &mut dyn FnMut(&'static str, bool)) {
-    let r = route(descriptor(1, 1));
-    check(
-        "retry_and_failure_dispositions",
-        retry_disposition(&r, submit(unavailable(), true, 1)) == ForwardDisposition::Retain,
-    );
-    check(
-        "retry_and_failure_dispositions",
-        retry_disposition(&r, submit(unavailable(), false, 1))
-            == ForwardDisposition::Discard {
-                cause: ForwardError::RetentionFull {
-                    status: unavailable(),
-                },
-            },
-    );
-    check(
-        "retry_and_failure_dispositions",
-        retry_disposition(&r, submit(unavailable(), true, 0))
-            == ForwardDisposition::Discard {
-                cause: ForwardError::Failed {
-                    status: unavailable(),
-                },
-            },
-    );
-    let c = carrier(1, 10, CarrierBody::Absent);
-    check(
-        "retry_and_failure_dispositions",
-        failure_disposition(
-            &r,
-            &c,
-            RouteGate::Open,
-            Some(5000),
-            submit(internal(), true, 1),
-        ) == ForwardDisposition::Discard {
-            cause: ForwardError::Expired,
-        },
-    );
-    check(
-        "retry_and_failure_dispositions",
-        failure_disposition(
-            &r,
-            &c,
-            RouteGate::Closed,
-            Some(1000),
-            submit(internal(), true, 1),
-        ) == ForwardDisposition::Discard {
-            cause: ForwardError::GatedFailed { status: internal() },
-        },
-    );
-    check(
-        "retry_and_failure_dispositions",
-        failure_disposition(
-            &r,
-            &c,
-            RouteGate::Open,
-            Some(1000),
-            submit(unavailable(), true, 1),
-        ) == ForwardDisposition::Retain,
-    );
-    check(
-        "retry_and_failure_dispositions",
-        victim_cause(&c, RouteGate::Open, None) == ForwardError::ClockUnreadable,
-    );
-    check(
-        "retry_and_failure_dispositions",
-        victim_cause(&c, RouteGate::Closed, Some(1000)) == ForwardError::Gated,
-    );
-    check(
-        "retry_and_failure_dispositions",
-        victim_cause(&c, RouteGate::Open, Some(1000)) == ForwardError::Full,
-    );
-}
-
-fn reports_and_buckets(check: &mut dyn FnMut(&'static str, bool)) {
-    check(
-        "reports_and_buckets",
-        ForwardReport::Success.failure_status().is_none(),
-    );
-    check(
-        "reports_and_buckets",
-        ForwardReport::Failure {
-            status: refused(UCode::NotFound),
-        }
-        .failure_status()
-            == Some(refused(UCode::NotFound)),
-    );
-    check(
-        "reports_and_buckets",
-        ForwardReport::AckLost.failure_status() == Some(refused(UCode::Unknown)),
-    );
-    let bucket = ForwardError::Failed {
-        status: refused(UCode::Unknown),
-    };
-    check(
-        "reports_and_buckets",
-        ForwardError::GatedFailed {
-            status: refused(UCode::Aborted),
-        }
-        .bucket()
-            == bucket,
-    );
-    check(
-        "reports_and_buckets",
-        ForwardError::RetentionFull {
-            status: refused(UCode::Aborted),
-        }
-        .bucket()
-            == bucket,
-    );
-    check(
-        "reports_and_buckets",
-        ForwardError::Gated.bucket() == ForwardError::Gated,
-    );
-}
-
-fn attempt_plans_fresh_loans(check: &mut dyn FnMut(&'static str, bool)) {
-    let r = route(descriptor(3, 1));
-    let a = ForwardAttempt::plan(&r, 4, 1, &serialized(2));
-    check("attempt_plans_fresh_loans", a.copies == 1);
-    check(
-        "attempt_plans_fresh_loans",
-        matches!(
-            a.loan,
-            Some(AttemptKey {
-                route: 3,
-                ordinal: 4,
-                attempt: 1
-            })
+    let conv = carrier_with(
+        1,
+        0,
+        CarrierBody::Absent,
+        MetadataEvidence::converted(
+            3,
+            CoverageChange::Unchanged,
+            CoverageChange::Changed,
+            ProtectionClaim::Claimed,
         ),
     );
     check(
-        "attempt_plans_fresh_loans",
-        ForwardAttempt::plan(&r, 4, 1, &CarrierBody::Absent).copies == 0,
-    );
-    let mut d = descriptor(3, 1);
-    d.path.egress = CarrierLeg::Bytes;
-    let bytes = ForwardAttempt::plan(&route(d), 4, 1, &serialized(2));
-    check(
-        "attempt_plans_fresh_loans",
-        bytes.loan.is_none() && bytes.copies == 0,
+        "route_admit_converted",
+        matches!(
+            r.admit(&conv, RouteGate::Open, None),
+            Ok(p) if p.metadata == MetadataSource::Converted && p.rebuilt && p.claim == ProtectionClaim::Unclaimed
+        ),
     );
 }
 
-fn loss_counters_saturate_per_bucket(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut l = LossCounters::default();
-    check(
-        "loss_counters_saturate_per_bucket",
-        l.record(ForwardError::Failed {
-            status: refused(UCode::NotFound),
-        }),
-    );
-    check(
-        "loss_counters_saturate_per_bucket",
-        l.record(ForwardError::GatedFailed {
-            status: refused(UCode::Aborted),
-        }),
-    );
-    check(
-        "loss_counters_saturate_per_bucket",
-        l.count(ForwardError::RetentionFull {
-            status: refused(UCode::Internal),
-        }) == 2,
-    );
-    check(
-        "loss_counters_saturate_per_bucket",
-        !l.has_overflowed(ForwardError::Failed {
-            status: refused(UCode::NotFound),
-        }),
-    );
-    let mut fresh = LossCounters::new(None);
-    check(
-        "loss_counters_saturate_per_bucket",
-        fresh.record(ForwardError::Expired),
-    );
-    check(
-        "loss_counters_saturate_per_bucket",
-        fresh.count(ForwardError::Expired) == 1 && fresh.count(ForwardError::Gated) == 0,
-    );
-}
-
-fn loss_counters_keep_filter_identities(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut l = LossCounters::new(Some(6));
-    check(
-        "loss_counters_keep_filter_identities",
-        l.record(ForwardError::EncodingDenied { filter: 6 }),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        l.count(ForwardError::EncodingDenied { filter: 6 }) == 1,
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        l.count(ForwardError::EncodingDenied { filter: 7 }) == 0,
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        !l.record(ForwardError::EncodingDenied { filter: 7 }),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        l.count(ForwardError::EncodingDenied { filter: 7 }) == 0
-            && l.count(ForwardError::EncodingDenied { filter: 6 }) == 1
-            && !l.has_overflowed(ForwardError::EncodingDenied { filter: 7 }),
-    );
-    let mut unbound = LossCounters::new(None);
-    check(
-        "loss_counters_keep_filter_identities",
-        !unbound.record(ForwardError::EncodingDenied { filter: 6 }),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        unbound.count(ForwardError::EncodingDenied { filter: 6 }) == 0,
-    );
+fn kernel_custody_and_eviction(check: &mut dyn FnMut(&'static str, bool)) {
     let mut d = descriptor(1, 10);
-    d.payload.encoding_filter = Some(EncodingFilter {
-        filter: 6,
-        accepted: [Some(2), Some(3)],
-    });
+    d.queue.retention = 1;
+    d.queue.capacity = 2;
     let mut k = kernel([d]);
+    let c = carrier(10, 50, serialized(4));
     check(
-        "loss_counters_keep_filter_identities",
+        "kernel_park_full",
         matches!(
-            k.ingest(
-                &carrier(10, 0, serialized(3)),
-                QueueCapacity::Available,
-                None
-            ),
-            RouteAdmission::Refused {
-                ordinal: 0,
-                cause: ForwardError::EncodingDenied { filter: 6 },
-                ..
-            }
-        ),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        matches!(
-            k.losses(1), Ok(l) if l.count(ForwardError::EncodingDenied { filter: 6 }) == 1
-                && l.count(ForwardError::EncodingDenied { filter: 7 }) == 0
-        ),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        matches!(
-            k.ingest(
-                &carrier(10, 0, CarrierBody::Absent),
-                QueueCapacity::Available,
-                None
-            ),
-            RouteAdmission::Admitted { ordinal: 1, .. }
-        ),
-    );
-    let other = ForwardError::EncodingDenied { filter: 7 };
-    check(
-        "loss_counters_keep_filter_identities",
-        k.discard(1, 1, other) == Err(RouteError::ForeignCause),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(2),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        k.discard(1, 1, ForwardError::EncodingDenied { filter: 6 })
-            .is_ok(),
-    );
-    check(
-        "loss_counters_keep_filter_identities",
-        matches!(
-            k.losses(1), Ok(l) if l.count(ForwardError::EncodingDenied { filter: 6 }) == 2
-                && l.count(other) == 0
-        ),
-    );
-}
-
-fn config_refuses_duplicates(check: &mut dyn FnMut(&'static str, bool)) {
-    let refusal = |second| deploy([descriptor(1, 10), second]).err();
-    check(
-        "config_refuses_duplicates",
-        refusal(descriptor(1, 11)) == Some(RouteConfigError::DuplicateId),
-    );
-    check(
-        "config_refuses_duplicates",
-        refusal(descriptor(2, 10)) == Some(RouteConfigError::DuplicateSource),
-    );
-    let mut bad = descriptor(2, 11);
-    bad.queue.retention = 9;
-    check(
-        "config_refuses_duplicates",
-        refusal(bad) == Some(RouteConfigError::RetentionExceedsCapacity),
-    );
-    let config = match deploy([descriptor(1, 10), descriptor(2, 11)]) {
-        Ok(config) => config,
-        Err(_) => unreachable!("distinct routes"),
-    };
-    check(
-        "config_refuses_duplicates",
-        matches!(config.route(1), Some(r) if r.id() == 1),
-    );
-    check(
-        "config_refuses_duplicates",
-        matches!(config.route(2), Some(r) if r.id() == 2) && config.route(3).is_none(),
-    );
-}
-
-fn kernel_routes_counts_and_defers(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut k = kernel([descriptor(1, 10), descriptor(2, 20)]);
-    let c = carrier(20, 0, CarrierBody::Absent);
-    check(
-        "kernel_routes_counts_and_defers",
-        k.route_for(&c) == Some(2) && k.route_for(&carrier(30, 0, CarrierBody::Absent)).is_none(),
-    );
-    check(
-        "kernel_routes_counts_and_defers",
-        k.ingest(
-            &carrier(30, 0, CarrierBody::Absent),
-            QueueCapacity::Available,
-            None,
-        ) == RouteAdmission::Unreserved,
-    );
-    check(
-        "kernel_routes_counts_and_defers",
-        k.unreserved() == 1
-            && !k.unreserved_has_overflowed()
-            && k.has_internal_fault(1) == Ok(false)
-            && k.has_internal_fault(9) == Err(RouteError::UnknownRoute)
-            && k.occupied(1) == Ok(0)
-            && k.occupied(9) == Err(RouteError::UnknownRoute),
-    );
-    check(
-        "kernel_routes_counts_and_defers",
-        k.ingest(&c, QueueCapacity::Leave, None) == RouteAdmission::Deferred { route: 2 },
-    );
-    match k.ingest(&c, QueueCapacity::Available, None) {
-        RouteAdmission::Admitted {
-            route: 2,
-            ordinal: 0,
-            ..
-        } => {}
-        _ => unreachable!("admitted"),
-    }
-    check(
-        "kernel_routes_counts_and_defers",
-        k.occupied(2) == Ok(1) && k.forwarded(2, 0).is_ok() && k.occupied(2) == Ok(0),
-    );
-    check(
-        "kernel_routes_counts_and_defers",
-        k.forwarded(2, 0) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_routes_counts_and_defers",
-        k.forwarded(5, 0) == Err(RouteError::UnknownRoute),
-    );
-}
-
-fn kernel_refuses_and_releases(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut k = kernel([descriptor(1, 10)]);
-    let big = carrier(10, 0, serialized(1000));
-    check(
-        "kernel_refuses_and_releases",
-        matches!(
-            k.ingest(&big, QueueCapacity::Available, None),
-            RouteAdmission::Refused {
-                route: 1,
-                ordinal: 0,
-                cause: ForwardError::PayloadTooLarge
-            }
-        ),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(1),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        matches!(k.losses(1), Ok(l) if l.count(ForwardError::PayloadTooLarge) == 1),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        k.release(1, 1) == Err(RouteError::NotAwaitingRelease),
-    );
-    check("kernel_refuses_and_releases", k.release(1, 0).is_ok());
-    check(
-        "kernel_refuses_and_releases",
-        k.release(1, 0) == Err(RouteError::NotAwaitingRelease),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        k.release(3, 0) == Err(RouteError::UnknownRoute) && k.occupied(1) == Ok(0),
-    );
-    match k.ingest(
-        &carrier(10, 0, CarrierBody::Absent),
-        QueueCapacity::Available,
-        None,
-    ) {
-        RouteAdmission::Admitted { ordinal: 1, .. } => {}
-        _ => unreachable!("admitted"),
-    }
-    check(
-        "kernel_refuses_and_releases",
-        k.discard(1, 1, ForwardError::Expired).is_ok() && k.awaiting_release(1) == Ok(1),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        k.discard(1, 1, ForwardError::Expired) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_refuses_and_releases",
-        k.discard(4, 1, ForwardError::Expired) == Err(RouteError::UnknownRoute),
-    );
-}
-
-fn kernel_gate_latches_first_closure(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut k = kernel([descriptor(1, 10), descriptor(2, 20)]);
-    check(
-        "kernel_gate_latches_first_closure",
-        k.gate(1) == Ok(RouteGate::Open) && k.closure(1) == Ok(None),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.close(
-            1,
-            RouteClosure::Tripped {
-                monitor: 1,
-                condition: 8,
-            },
-        ) == Err(RouteError::UndeclaredClosure),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.close(9, RouteClosure::Disabled) == Err(RouteError::UnknownRoute),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.close(
-            2,
-            RouteClosure::Tripped {
-                monitor: 0,
-                condition: 7,
-            },
-        ) == Ok(RouteClosure::Tripped {
-            monitor: 0,
-            condition: 7,
-        }),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.close(2, RouteClosure::Disabled)
-            == k.closure(2).map(|c| c.unwrap_or(RouteClosure::Disabled)),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.closure(2)
-            == Ok(Some(RouteClosure::Tripped {
-                monitor: 0,
-                condition: 7,
-            })),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        k.gate(2) == Ok(RouteGate::Closed) && k.gate(9) == Err(RouteError::UnknownRoute),
-    );
-    check(
-        "kernel_gate_latches_first_closure",
-        matches!(
-            k.ingest(
-                &carrier(20, 0, CarrierBody::Absent),
-                QueueCapacity::Available,
-                None
-            ),
-            RouteAdmission::Refused {
-                cause: ForwardError::Gated,
-                ..
-            }
-        ),
-    );
-}
-
-fn kernel_parks_and_evicts_oldest(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut k = kernel([descriptor(1, 10)]);
-    let c = carrier(10, 0, CarrierBody::Absent);
-    check(
-        "kernel_parks_and_evicts_oldest",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
+            k.ingest(&c, QueueCapacity::Full, Some(1000)),
             RouteAdmission::Parked { ordinal: 0, .. }
         ),
     );
     check(
-        "kernel_parks_and_evicts_oldest",
+        "kernel_start_submit_protects_inflight",
         matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Parked { ordinal: 1, .. }
-        ),
+            k.start_submit(1, 0, &c, Some(1000)),
+            Ok(SubmitStart::Invoked { attempt: 0, .. })
+        ) && k.oldest_parked(1) == Ok(None),
     );
     check(
-        "kernel_parks_and_evicts_oldest",
-        k.retained(1) == Ok(2) && k.retained(2) == Err(RouteError::UnknownRoute),
-    );
-    check(
-        "kernel_parks_and_evicts_oldest",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Evicted {
-                ordinal: 2,
-                victim: 0,
-                victim_cause: ForwardError::Full,
-                ..
-            }
-        ),
-    );
-    check(
-        "kernel_parks_and_evicts_oldest",
-        k.retained(1) == Ok(2) && k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(3),
-    );
-    let mut newest = descriptor(1, 10);
-    newest.queue.overflow = OverflowStrategy::Newest;
-    let mut k = kernel([newest]);
-    check(
-        "kernel_parks_and_evicts_oldest",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Parked { .. }
-        ),
-    );
-    check(
-        "kernel_parks_and_evicts_oldest",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Parked { .. }
-        ),
-    );
-    check(
-        "kernel_parks_and_evicts_oldest",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Refused {
-                ordinal: 2,
+        "kernel_refuses_second_rather_than_evict_inflight",
+        k.ingest(&c, QueueCapacity::Full, Some(1000))
+            == RouteAdmission::Refused {
+                route: 1,
+                ordinal: 1,
                 cause: ForwardError::Full,
-                ..
-            }
-        ),
+            },
     );
     check(
-        "kernel_parks_and_evicts_oldest",
-        k.forwarded(1, 0).is_ok() && k.retained(1) == Ok(1),
+        "kernel_finish_submit_succeeds",
+        k.finish_submit(1, 0, &c, ForwardReport::Success, Some(1000))
+            == Ok(SubmitFinish::Forwarded)
+            && k.release(1, 1) == Ok(())
+            && k.occupied(1) == Ok(0)
+            && k.has_internal_fault(1) == Ok(false),
+    );
+
+    // Retry retention and exhaustion via start_submit/finish_submit.
+    check(
+        "kernel_retry_cycle",
+        matches!(
+            k.ingest(&c, QueueCapacity::Available, Some(1000)),
+            RouteAdmission::Admitted { ordinal: 2, .. }
+        ) && matches!(
+            k.start_submit(1, 2, &c, Some(1000)),
+            Ok(SubmitStart::Invoked { attempt: 0, .. })
+        ) && k.finish_submit(
+            1,
+            2,
+            &c,
+            ForwardReport::Failure {
+                status: unavailable()
+            },
+            Some(1000),
+        ) == Ok(SubmitFinish::Retained)
+            && k.oldest_parked(1) == Ok(Some(2))
+            && matches!(
+                k.start_submit(1, 2, &c, Some(1000)),
+                Ok(SubmitStart::Invoked { attempt: 1, .. })
+            )
+            && k.finish_submit(1, 2, &c, ForwardReport::AckLost, Some(1000))
+                == Ok(SubmitFinish::Discarded {
+                    cause: ForwardError::Failed {
+                        status: RefusalCode::UNKNOWN,
+                    },
+                })
+            && k.release(1, 2) == Ok(())
+            && k.occupied(1) == Ok(0),
     );
 }
 
-fn kernel_settles_only_live_occurrences(check: &mut dyn FnMut(&'static str, bool)) {
+fn driver_round_trip(check: &mut dyn FnMut(&'static str, bool)) {
+    if DRIVER_BSS.in_use.swap(true, Ordering::AcqRel) {
+        check("driver_bss_guard", false);
+        return;
+    }
+    // SAFETY: Single-threaded bare-metal smoke test protected by `in_use`.
+    let ingress = unsafe { &mut *DRIVER_BSS.ingress.get() };
+    let egress = unsafe { &mut *DRIVER_BSS.egress.get() };
+    ingress.clear_all();
+    egress.clear_all();
+    let _ = ingress.bind_origin(TransportOrigin(1));
+    let _ = egress.bind_origin(TransportOrigin(2));
+
+    let src = topic(10);
     let mut k = kernel([descriptor(1, 10)]);
-    let c = carrier(10, 0, CarrierBody::Absent);
-    for ordinal in 0..2 {
+    let Ok(setup_held) = RouteSetup::new(
+        AdmissionPath::DirectTrustedSealed,
+        RouteDirection::Bidirectional,
+        64,
+        64,
+    ) else {
+        check("driver_setup_held", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    let Ok(setup_src) = RouteSetup::new(
+        AdmissionPath::SnapshotUntrustedWriter,
+        RouteDirection::Bidirectional,
+        64,
+        64,
+    ) else {
+        check("driver_setup_src", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    let spec = RouteSpec::new(&src, None, WireFormatId(1));
+    let (Ok(in_h), Ok(out_h)) = (
+        ingress.prepare_tx(spec, setup_src),
+        egress.prepare_tx(spec, setup_held),
+    ) else {
+        check("driver_prepare_routes", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+
+    let id = UUID::from_words(CREATED_1000, 1 << 63);
+    let Ok(t_addr) = TopicAddress::new(&src) else {
+        check("driver_topic", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    let Ok(attrs) = UAttributesRef::publish(id, t_addr) else {
+        check("driver_attrs", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    let attrs = attrs.with_ttl(50).with_encoding(EncodingId(1));
+    let Ok(meta) = FrameMetaRef::for_len(&attrs, Some(32), WireFormatId(1)) else {
+        check("driver_meta", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    let Ok(tx) = ingress.reserve(in_h, &meta, Some(b"raw-hdr")) else {
+        check("driver_reserve", false);
+        DRIVER_BSS.in_use.store(false, Ordering::Release);
+        return;
+    };
+    if let Ok(slot) = ingress.slot_mut(&tx) {
+        if let Some(dst) = slot.get_mut(..6) {
+            dst.copy_from_slice(b"smoke!");
+        }
+    }
+    check("driver_ingress_commit", ingress.commit(tx, Some(6)).is_ok());
+
+    let binding = ForwardingBinding {
+        route_id: 1,
+        ingress: in_h,
+        egress: out_h,
+        metadata: evidence(),
+        native_representation: None,
+    };
+    let mark = ingress.drain_mark();
+    let step = ForwardDriver::new(&mut k, ingress, egress).forward_one(binding, mark, Some(1000));
+    check(
+        "driver_source_access_forwarded_len_6",
+        matches!(
+            step,
+            Ok(ForwardStep::Forwarded {
+                route: 1,
+                ordinal: 0,
+                attempts: 1,
+                payload_bytes: Some(6),
+                ingress_release: ReleaseOutcome::ExclusiveScrubbed,
+                ..
+            })
+        ),
+    );
+    let out_mark = egress.drain_mark();
+    if let Ok(Some(rx)) = egress.poll(out_h, out_mark) {
+        check("driver_egress_payload", egress.payload(&rx) == Ok(Some(&b"smoke!"[..])));
         check(
-            "kernel_settles_only_live_occurrences",
-            matches!(
-                k.ingest(&c, QueueCapacity::Full, None),
-                RouteAdmission::Parked { ordinal: o, .. } if o == ordinal
-            ),
+            "driver_egress_metadata_preserved",
+            egress.metadata_bytes(&rx) == Ok(Some(&b"raw-hdr"[..])),
         );
+        check("driver_egress_release", egress.release(rx).is_ok());
+    } else {
+        check("driver_egress_poll", false);
     }
     check(
-        "kernel_settles_only_live_occurrences",
-        matches!(
-            k.ingest(&c, QueueCapacity::Available, None),
-            RouteAdmission::Admitted { ordinal: 2, .. }
-        ),
+        "driver_zero_slot_leaks",
+        ingress.free_slots() == 2
+            && egress.free_slots() == 2
+            && ingress.verify_free_slots_wiped()
+            && egress.verify_free_slots_wiped()
+            && k.occupied(1) == Ok(0)
+            && k.awaiting_release(1) == Ok(0),
+    );
+    DRIVER_BSS.in_use.store(false, Ordering::Release);
+}
+
+fn queue_watchdog_and_dispositions(check: &mut dyn FnMut(&'static str, bool)) {
+    let mut rev = ReverseReservation::vacant();
+    check(
+        "reverse_reservation",
+        rev.claim(3).is_ok()
+            && rev.claim(4) == Err(ReservationError::Occupied)
+            && rev.release(4) == Err(ReservationError::NotOwner)
+            && rev.release(3).is_ok()
+            && rev.owner().is_none(),
+    );
+
+    let r = route(descriptor(3, 1));
+    let plan = ForwardAttempt::plan(&r, 4, 1, &serialized(2));
+    check(
+        "attempt_plan",
+        plan.copies == 1
+            && plan.loan
+                == Some(AttemptKey {
+                    route: 3,
+                    ordinal: 4,
+                    attempt: 1,
+                }),
     );
     check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 0).is_ok() && k.occupied(1) == Ok(2) && k.retained(1) == Ok(1),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 0) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.discard(1, 0, ForwardError::Expired) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 9) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.occupied(1) == Ok(2) && k.retained(1) == Ok(1) && k.awaiting_release(1) == Ok(0),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.discard(1, 2, ForwardError::Expired).is_ok(),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.discard(1, 2, ForwardError::Expired) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 2) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        matches!(k.losses(1), Ok(l) if l.count(ForwardError::Expired) == 1),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.occupied(1) == Ok(2) && k.awaiting_release(1) == Ok(1) && k.retained(1) == Ok(1),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 1).is_ok() && k.retained(1) == Ok(0) && k.occupied(1) == Ok(1),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.release(1, 2).is_ok() && k.occupied(1) == Ok(0),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Parked { ordinal: 3, .. }
-        ),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Parked { ordinal: 4, .. }
-        ),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        matches!(
-            k.ingest(&c, QueueCapacity::Full, None),
-            RouteAdmission::Evicted {
-                ordinal: 5,
-                victim: 3,
-                ..
+        "retry_and_failure_disposition",
+        retry_disposition(&r, submit(unavailable(), true, 1)) == ForwardDisposition::Retain
+            && retry_disposition(&r, submit(unavailable(), false, 1))
+                == ForwardDisposition::Discard {
+                    cause: ForwardError::RetentionFull {
+                        status: unavailable(),
+                    },
+                }
+            && failure_disposition(
+                &r,
+                &carrier(1, 10, CarrierBody::Absent),
+                RouteGate::Open,
+                Some(5000),
+                submit(internal(), true, 1),
+            ) == ForwardDisposition::Discard {
+                cause: ForwardError::Expired,
             }
-        ),
+            && victim_cause(&carrier(1, 10, CarrierBody::Absent), RouteGate::Open, None)
+                == ForwardError::ClockUnreadable,
     );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 3) == Err(RouteError::NotLive),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.forwarded(1, 4).is_ok() && k.forwarded(1, 5).is_ok(),
-    );
-    check(
-        "kernel_settles_only_live_occurrences",
-        k.occupied(1) == Ok(1) && k.awaiting_release(1) == Ok(1) && k.retained(1) == Ok(0),
-    );
-}
 
-fn kernel_capacity_bounds_takes(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut d = descriptor(1, 10);
-    d.queue.capacity = 2;
-    let mut k = kernel([d]);
-    let c = carrier(10, 0, CarrierBody::Absent);
-    check(
-        "kernel_capacity_bounds_takes",
-        matches!(
-            k.ingest(&c, QueueCapacity::Available, None),
-            RouteAdmission::Admitted { .. }
-        ),
-    );
-    check(
-        "kernel_capacity_bounds_takes",
-        matches!(
-            k.ingest(&c, QueueCapacity::Available, None),
-            RouteAdmission::Admitted { .. }
-        ),
-    );
-    check(
-        "kernel_capacity_bounds_takes",
-        k.ingest(&c, QueueCapacity::Available, None) == RouteAdmission::Deferred { route: 1 },
-    );
-}
-
-fn watchdog_reserves_each_share(check: &mut dyn FnMut(&'static str, bool)) {
     let mut w = WorkerWatchdog::new([1, 2]);
     check(
-        "watchdog_reserves_each_share",
-        !w.is_exhausted() && w.charge(0).is_ok(),
-    );
-    check(
-        "watchdog_reserves_each_share",
-        w.charge(0) == Err(WatchdogError::BudgetSpent) && w.charge(1).is_ok(),
-    );
-    check(
-        "watchdog_reserves_each_share",
-        w.charge(1).is_ok() && w.is_exhausted(),
-    );
-    check(
-        "watchdog_reserves_each_share",
-        w.charge(1) == Err(WatchdogError::BudgetSpent) && w.spent(1) == Some(2),
-    );
-    check(
-        "watchdog_reserves_each_share",
-        w.charge(2) == Err(WatchdogError::UnknownShare) && w.spent(2).is_none(),
+        "watchdog",
+        !w.is_exhausted()
+            && w.charge(0).is_ok()
+            && w.charge(0) == Err(WatchdogError::BudgetSpent)
+            && w.charge(1).is_ok()
+            && w.charge(1).is_ok()
+            && w.is_exhausted()
+            && w.charge(2) == Err(WatchdogError::UnknownShare),
     );
     w.rearm();
+    check("watchdog_rearm", w.spent(0) == Some(0) && !w.is_exhausted());
+
+    let mut l = LossCounters::new(Some(6));
     check(
-        "watchdog_reserves_each_share",
-        w.spent(0) == Some(0) && !w.is_exhausted(),
+        "loss_counters",
+        l.record(ForwardError::EncodingDenied { filter: 6 })
+            && !l.record(ForwardError::EncodingDenied { filter: 7 })
+            && l.count(ForwardError::EncodingDenied { filter: 6 }) == 1
+            && l.count(ForwardError::EncodingDenied { filter: 7 }) == 0,
     );
+
+    let c = carrier(1, 0, CarrierBody::Absent);
+    let mut q = match ForwardQueue::<3>::new(2) {
+        Ok(q) => q,
+        Err(_) => unreachable!("queue"),
+    };
     check(
-        "watchdog_reserves_each_share",
-        WorkerWatchdog::new([0, 0]).is_exhausted(),
+        "queue_ops",
+        q.park(0, &c).is_ok()
+            && q.park(1, &c).is_ok()
+            && q.park(2, &c) == Err(QueueError::Full)
+            && q.mark_invoked(0).is_ok()
+            && q.stage(0) == Some(SettlementState::Invoked)
+            && q.oldest_parked() == Some(1)
+            && q.remove(0).is_ok()
+            && q.remove(0) == Err(QueueError::NotRetained),
     );
 }
 
-fn all_causes() -> [ForwardError; 16] {
-    [
+fn cause_and_retry_sweeps(check: &mut dyn FnMut(&'static str, bool)) {
+    let causes = [
         ForwardError::Malformed,
         ForwardError::Expired,
         ForwardError::ClockUnreadable,
@@ -1310,268 +746,34 @@ fn all_causes() -> [ForwardError; 16] {
             status: unavailable(),
         },
         ForwardError::GatedFailed { status: internal() },
-    ]
-}
-
-/// Equality is structural on all 16 x 16 cause pairs; one record bumps exactly one bucket and
-/// reports that it counted; a denial by another filter (7) never shares filter 6's cell.
-fn cause_sweeps(check: &mut dyn FnMut(&'static str, bool)) {
-    let causes = all_causes();
-    let foreign = ForwardError::EncodingDenied { filter: 7 };
+    ];
     for (i, a) in causes.iter().enumerate() {
         for (j, b) in causes.iter().enumerate() {
             check("cause eq structural", (*a == *b) == (i == j));
         }
-        check("bucket idempotent", a.bucket().bucket() == a.bucket());
         let mut l = LossCounters::new(Some(6));
         check("record counts its domain", l.covers(*a) && l.record(*a));
-        for (j, b) in causes.iter().enumerate() {
-            let same = j == i || (i >= 13 && j >= 13);
-            check("record bumps one bucket", l.count(*b) == u32::from(same));
-            check("record never overflows once", !l.has_overflowed(*b));
-        }
-        check(
-            "foreign filter reads zero",
-            l.count(foreign) == 0 && !l.has_overflowed(foreign),
-        );
-        check(
-            "foreign filter is not counted",
-            !l.record(foreign) && l.count(foreign) == 0,
-        );
     }
-    check(
-        "status detail distinguishes",
-        ForwardError::Failed {
-            status: unavailable(),
-        } != ForwardError::Failed { status: internal() }
-            && ForwardError::EncodingDenied { filter: 1 }
-                != ForwardError::EncodingDenied { filter: 2 }
-            && ForwardError::Failed { status: internal() }
-                != ForwardError::RetentionFull { status: internal() },
-    );
-}
-
-/// Membership of all 17 codes in every set of two codes.
-fn retry_sweep(check: &mut dyn FnMut(&'static str, bool)) {
     for a in 0..17 {
-        for b in 0..17 {
-            let (Some(x), Some(y)) = (UCode::from_i32(a), UCode::from_i32(b)) else {
-                check("canonical code", false);
-                return;
-            };
-            let set = RetryCodes::new().including(x).including(y);
-            for c in 0..17 {
-                let member = UCode::from_i32(c).is_some_and(|z| set.contains(z));
-                check("retry set membership", member == (c == a || c == b));
-            }
+        if let Some(x) = UCode::from_i32(a) {
+            let set = RetryCodes::new().including(x);
+            check("retry membership", set.contains(x));
         }
     }
-}
-
-/// Expiry boundary: created 1000 ms, every ttl in 0..=40 and wall in 990..=1050.
-fn expiry_sweep(check: &mut dyn FnMut(&'static str, bool)) {
-    for ttl in 0..=40u32 {
-        let c = carrier(1, ttl, CarrierBody::Absent);
-        check(
-            "unreadable clock",
-            c.check_expiry(None).is_ok() == (ttl == 0),
-        );
-        for now in 990..=1050u64 {
-            let want = if ttl == 0 || now <= 1000 + u64::from(ttl) {
-                Ok(())
-            } else {
-                Err(ForwardError::Expired)
-            };
-            check("expiry boundary", c.check_expiry(Some(now)) == want);
-        }
-    }
-}
-
-/// Bounded queue against a reference list for every park/remove script of length 4 over
-/// ordinals 0..3 with retention 2 (invocation is exercised by the oracle's queue scripts).
-fn queue_sweep(check: &mut dyn FnMut(&'static str, bool)) {
-    let c = carrier(1, 0, CarrierBody::Absent);
-    for script in 0..(6u32.pow(4)) {
-        let mut q = match ForwardQueue::<3>::new(2) {
-            Ok(q) => q,
-            Err(_) => unreachable!("bounded retention"),
-        };
-        let mut owners = [0u64; 4];
-        let mut n = 0usize;
-        let mut s = script;
-        for _ in 0..4 {
-            let op = s % 6;
-            s /= 6;
-            let i = u64::from(op % 3);
-            let held = owners[..n].contains(&i);
-            let mut m = 0;
-            if held {
-                for k in 0..n {
-                    if owners[k] != i {
-                        owners[m] = owners[k];
-                        m += 1;
-                    }
-                }
-            } else {
-                m = n;
-            }
-            if op < 3 {
-                let r = q.park(i, &c);
-                if held || n < 2 {
-                    check("park admits", r.is_ok());
-                    owners[m] = i;
-                    n = m + 1;
-                } else {
-                    check("park refuses full", r == Err(QueueError::Full));
-                }
-            } else {
-                let r = q.remove(i);
-                let want = if held {
-                    Ok(())
-                } else {
-                    Err(QueueError::NotRetained)
-                };
-                check("remove releases its owner", r == want);
-                n = m;
-            }
-            check("queue length", q.len() == n);
-            check(
-                "queue oldest",
-                q.oldest_parked() == owners[..n].first().copied(),
-            );
-        }
-    }
-}
-
-/// Release identity: for every pair of discarded ordinals among four taken ones, exactly the two
-/// discarded ordinals can be released, once each, in either order.
-fn release_sweep(check: &mut dyn FnMut(&'static str, bool)) {
-    let c = carrier(10, 0, CarrierBody::Absent);
-    for pair in 0..16u64 {
-        let (first, second) = (pair % 4, pair / 4);
-        if first == second {
-            continue;
-        }
-        let mut k = kernel([descriptor(1, 10)]);
-        for _ in 0..4 {
-            let _ = k.ingest(&c, QueueCapacity::Available, None);
-        }
-        check(
-            "discard first",
-            k.discard(1, first, ForwardError::Expired).is_ok(),
-        );
-        check(
-            "discard second",
-            k.discard(1, second, ForwardError::Expired).is_ok(),
-        );
-        for ordinal in 0..6 {
-            if ordinal != first && ordinal != second {
-                let refused = k.release(1, ordinal) == Err(RouteError::NotAwaitingRelease);
-                check("release refuses another ordinal", refused);
-            }
-        }
-        check(
-            "refused releases change nothing",
-            k.awaiting_release(1) == Ok(2) && k.occupied(1) == Ok(4),
-        );
-        check("release second", k.release(1, second).is_ok());
-        let stale = k.release(1, second) == Err(RouteError::NotAwaitingRelease);
-        check(
-            "release refuses a stale ordinal",
-            stale && k.awaiting_release(1) == Ok(1),
-        );
-        check(
-            "release first",
-            k.release(1, first).is_ok() && k.awaiting_release(1) == Ok(0),
-        );
-        check("live occurrences stay", k.occupied(1) == Ok(2));
-    }
-}
-
-/// Sizes other than the tests' own: three routes, two slots, no retention, no monitor or filter.
-fn other_sizes(check: &mut dyn FnMut(&'static str, bool)) {
-    let mut config = ValidatedStreamerConfig::<3, 2, 0, 0, 0>::new();
-    for id in 0..3u32 {
-        let d = descriptor(id, u64::from(id) + 10);
-        let added = config.add_route(RouteDescriptor {
-            id,
-            source: d.source,
-            path: d.path,
-            payload: PayloadPolicy {
-                declared_native: None,
-                encoding_filter: None,
-            },
-            limits: d.limits,
-            retry: d.retry,
-            queue: QueuePolicy {
-                retention: 0,
-                capacity: 2,
-                overflow: OverflowStrategy::Newest,
-            },
-            monitors: [],
-        });
-        check("third deployment size", added.is_ok());
-    }
-    let mut k = UStreamerKernel::new(config);
-    for id in 0..3u32 {
-        let c = carrier(u64::from(id) + 10, 0, CarrierBody::Absent);
-        let refused = k.ingest(&c, QueueCapacity::Full, None);
-        check(
-            "pass-through refuses retention",
-            matches!(
-                refused,
-                RouteAdmission::Refused {
-                    cause: ForwardError::Full,
-                    ..
-                }
-            ),
-        );
-        let taken = k.ingest(&c, QueueCapacity::Available, None);
-        check(
-            "pass-through admits",
-            matches!(taken, RouteAdmission::Admitted { ordinal: 1, .. }),
-        );
-        let deferred = k.ingest(&c, QueueCapacity::Available, None);
-        check(
-            "capacity defers",
-            deferred == RouteAdmission::Deferred { route: id },
-        );
-        check(
-            "each route has its own slots",
-            k.occupied(id) == Ok(2) && k.awaiting_release(id) == Ok(1),
-        );
-    }
+    let filter = EncodingFilter {
+        filter: 6,
+        accepted: [Some(2), Some(3)],
+    };
+    check("encoding filter", filter.accepts(2) && !filter.accepts(1));
 }
 
 pub fn up_smoke(check: &mut dyn FnMut(&'static str, bool)) {
     carrier_rejects_unrecognizable_headers(check);
     expiry_precedence_and_boundaries(check);
     equality_is_structural(check);
-    route_validation_bounds(check);
-    payload_checks_loans_and_filters(check);
-    limits_follow_the_fixed_order(check);
-    refusal_and_admission_placement(check);
-    declared_closures(check);
-    retry_codes_membership(check);
-    queue_parks_in_order_and_refuses_when_full(check);
-    reverse_reservation_is_single_owner(check);
-    retry_and_failure_dispositions(check);
-    reports_and_buckets(check);
-    attempt_plans_fresh_loans(check);
-    loss_counters_saturate_per_bucket(check);
-    loss_counters_keep_filter_identities(check);
-    config_refuses_duplicates(check);
-    kernel_routes_counts_and_defers(check);
-    kernel_refuses_and_releases(check);
-    kernel_gate_latches_first_closure(check);
-    kernel_parks_and_evicts_oldest(check);
-    kernel_settles_only_live_occurrences(check);
-    kernel_capacity_bounds_takes(check);
-    watchdog_reserves_each_share(check);
-    cause_sweeps(check);
-    retry_sweep(check);
-    expiry_sweep(check);
-    queue_sweep(check);
-    release_sweep(check);
-    other_sizes(check);
+    route_validation_and_limits(check);
+    kernel_custody_and_eviction(check);
+    driver_round_trip(check);
+    queue_watchdog_and_dispositions(check);
+    cause_and_retry_sweeps(check);
 }

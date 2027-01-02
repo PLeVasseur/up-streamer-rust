@@ -16,7 +16,7 @@ open UpStreamerCore
 
 namespace UpStreamerCoreProofs
 
-variable {N S R M E : Std.Usize} {key : Uri → Std.U64}
+variable {N S R M E : Std.Usize}
 
 /-- `ForwardQueue::new` starts with the empty reservation order of the spec state. -/
 theorem ForwardQueue_new_refines (R n : Std.Usize) :
@@ -40,12 +40,12 @@ theorem ForwardQueue_stage_refines {R : Std.Usize} (q : queue.ForwardQueue R) (h
   · rw [h] at hno; rw [hb, ite_eq_right hno]; rfl
 
 /-- `carrier` returns the description of the frame of the open ticket behind a reservation. -/
-theorem ForwardQueue_carrier_refines {R : Std.Usize} (key : Uri → Std.U64) (r : Route)
+theorem ForwardQueue_carrier_refines {R : Std.Usize} (r : Route)
     (q : queue.ForwardQueue R) (hw : QueueWf q) (s : State) (h : ownersOf q = s.owners)
-    (ht : PendingCarriers key r q s) (i : Std.U64) :
+    (ht : PendingCarriers r q s) (i : Std.U64) :
     ∃ o, queue.ForwardQueue.impl.carrier q i = ok o ∧
       (i.val ∈ s.owners → ∃ c t, o = some c ∧ s.pending i.val = some t ∧
-        CarrierMatches key r t.frame c) ∧ (i.val ∉ s.owners → o = none) := by
+        CarrierMatches r t.frame c) ∧ (i.val ∉ s.owners → o = none) := by
   refine ⟨_, ForwardQueue_carrier_spec q hw i, ?_⟩
   rcases heldBy_cases q i with ⟨e, he, rfl, hb⟩ | ⟨hno, hb⟩
   · have hm : e.ordinal.val ∈ s.owners := by rw [← h]; exact List.mem_map_of_mem he
@@ -71,12 +71,12 @@ theorem LossCounters_covers_refines (lc : forwarding.LossCounters) (r : Route)
 /-! ## Setup -/
 
 /-- A new lane denotes the spec's empty route state, or names the storage bound it breaks. -/
-theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches key ρ r) :
+theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : RouteMatches ρ r) :
     ∃ v, routing.RouteLane.impl.new S R ρ = ok v ∧
       (S.val < r.capacity → v = .Err .CapacityExceedsStorage) ∧
       (r.capacity ≤ S.val → R.val < r.slots → v = .Err .RetentionExceedsStorage) ∧
       (r.capacity ≤ S.val → r.slots ≤ R.val →
-        ∃ L, v = .Ok L ∧ LaneMatches key L r ({} : State)) := by
+        ∃ L, v = .Ok L ∧ LaneMatches L r ({} : State)) := by
   have hc := hr.capacity
   have hs := hr.slots
   unfold routing.RouteLane.impl.new
@@ -93,7 +93,7 @@ theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : Rou
       exact ⟨.Err .RetentionExceedsStorage, by simp [hv], fun h => absurd h h1, fun _ _ => rfl,
         fun _ h => absurd h (by omega)⟩
     · obtain ⟨q, rfl, he, hw, hb⟩ := hle (by omega)
-      obtain ⟨sl, h3, hl, ha, hh⟩ := SlotLedger_new_spec (S := S)
+      obtain ⟨sl, h3, hl, ha, hh, hnolive⟩ := SlotLedger_new_spec (S := S)
       obtain ⟨lc, h4, hf, hz⟩ := LossCounters_new_spec
         (ρ.descriptor.payload.encoding_filter.map (·.filter))
       refine ⟨.Ok ⟨ρ, q, sl, none, lc, 0#u64, false⟩, ?_, fun h => absurd h h1, fun _ h => absurd h h2,
@@ -117,6 +117,10 @@ theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : Rou
           bound := by rw [hb]; exact hs
           retained := by simp
           tickets := fun e h => by rw [he] at h; cases h
+          liveTickets := fun occ h => absurd h (hnolive occ)
+          txFresh := fun _ _ => rfl
+          parkedOwned := fun _ _ hp => by simp at hp
+          faithful := fun _ _ hp => by simp at hp
           gate := rfl
           filter := by
             rw [hf, hr.encoding, Option.map_map, Option.map_map]; rfl
@@ -124,9 +128,9 @@ theorem RouteLane_new_spec (ρ : routing.ForwardRoute M E) (r : Route) (hr : Rou
           noFault := rfl }
 
 /-- A deployment without routes is the spec's empty list of routes. -/
-theorem ValidatedStreamerConfig_new_refines (key : Uri → Std.U64) (N S R M E : Std.Usize) :
+theorem ValidatedStreamerConfig_new_refines (N S R M E : Std.Usize) :
     ∃ c, routing.ValidatedStreamerConfig.impl.new N S R M E = ok c ∧
-      TableMatches key c.table (([] : List Route).map fun r => (r, ({} : State))) := by
+      TableMatches c.table (([] : List Route).map fun r => (r, ({} : State))) := by
   obtain ⟨t, h, hl⟩ := LaneTable_new_spec (N := N) (S := S) (R := R) (M := M) (E := E)
   exact ⟨⟨t⟩, by simp [routing.ValidatedStreamerConfig.impl.new, h],
     ⟨by rw [hl]; exact .nil, by simp, by simp⟩⟩
@@ -146,13 +150,13 @@ the storage suffices, a position is free and `activateChecked` accepts the longe
 new route starts from the empty state. -/
 theorem ValidatedStreamerConfig_add_route_refines
     (c : routing.ValidatedStreamerConfig N S R M E) (rs : List Route)
-    (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State))))
-    (d : config.RouteDescriptor M E) (r : Route) (hr : RouteMatches key ⟨d⟩ r)
-    (hk : ∀ x ∈ rs, key r.source = key x.source → r.source = x.source) :
+    (hm : TableMatches c.table (rs.map fun r => (r, ({} : State))))
+    (d : config.RouteDescriptor M E) (r : Route) (hr : RouteMatches ⟨d⟩ r) :
     ∃ res c', routing.ValidatedStreamerConfig.impl.add_route c d = ok (res, c') ∧
       (∀ e, res = .Err e → c' = c ∧ match e with
         | .RetentionExceedsCapacity => r.capacity < r.slots
         | .SparseMonitors => False
+        | .InvalidSource => False
         | .DuplicateId => (activateChecked (r :: rs)).isSome = false ∧ r.id ∈ rs.map (·.id)
         | .DuplicateSource =>
           (activateChecked (r :: rs)).isSome = false ∧ r.source ∈ rs.map (·.source)
@@ -161,11 +165,11 @@ theorem ValidatedStreamerConfig_add_route_refines
         | .DeploymentFull => rs.length = N.val) ∧
       (res = .Ok () → r.slots ≤ r.capacity ∧ r.capacity ≤ S.val ∧
         (activateChecked (r :: rs)).isSome = true ∧ ∃ pre post, rs = pre ++ post ∧
-          TableMatches key c'.table ((pre ++ r :: post).map fun r => (r, ({} : State)))) := by
+          TableMatches c'.table ((pre ++ r :: post).map fun r => (r, ({} : State)))) := by
   have hids : (rs.map (·.id)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.ids
   have hsrc : (rs.map (·.source)).Nodup := by
     simpa [List.map_map, Function.comp_def] using hm.sources
-  have hlaneOf : ∀ x ∈ rs, ∃ L ∈ lanesOf c.table, LaneMatches key L x ({} : State) := fun x hx =>
+  have hlaneOf : ∀ x ∈ rs, ∃ L ∈ lanesOf c.table, LaneMatches L x ({} : State) := fun x hx =>
     forall₂_mem hm.lanes (y := (x, {})) (List.mem_map_of_mem hx)
   have hconc : rs.all (fun x => x.source.concrete) = true := by
     rw [List.all_eq_true]
@@ -173,11 +177,11 @@ theorem ValidatedStreamerConfig_add_route_refines
     obtain ⟨L, _, hLx⟩ := hlaneOf x hx
     exact hLx.route.concrete
   have hact := activateChecked_cons r rs hids hsrc hr.concrete hconc
-  have hmem : ∀ L ∈ lanesOf c.table, ∃ x ∈ rs, LaneMatches key L x ({} : State) := by
+  have hmem : ∀ L ∈ lanesOf c.table, ∃ x ∈ rs, LaneMatches L x ({} : State) := by
     have : ∀ (ls : List (routing.RouteLane S R M E)) (xs : List Route),
-        List.Forall₂ (fun L (x : Route × State) => LaneMatches key L x.1 x.2) ls
+        List.Forall₂ (fun L (x : Route × State) => LaneMatches L x.1 x.2) ls
           (xs.map fun r => (r, ({} : State))) →
-        ∀ L ∈ ls, ∃ x ∈ xs, LaneMatches key L x ({} : State) := by
+        ∀ L ∈ ls, ∃ x ∈ xs, LaneMatches L x ({} : State) := by
       intro ls
       induction ls with
       | nil => intro xs _ L h; cases h
@@ -195,7 +199,6 @@ theorem ValidatedStreamerConfig_add_route_refines
     exact this _ _ hm.lanes
   have hlanes : ∀ L, L ∈ lanesOf c.table ↔ some L ∈ c.table.lanes.val := fun L => by
     simp [lanesOf, List.mem_filterMap]
-  -- a search for an identity or a source finds exactly a duplicate
   have hfind : ∀ (k : routing.LaneKey) (P : Prop), k ≠ .Free →
       ((∃ L ∈ lanesOf c.table, matchesKey (some L) k = true) ↔ P) →
       ∃ o, routing.LaneTable.impl.find c.table k = ok o ∧ (core.option.Option.is_some o = true ↔ P) := by
@@ -221,20 +224,21 @@ theorem ValidatedStreamerConfig_add_route_refines
         simp only [matchesKey, Option.any_some, decide_eq_true_eq]
         exact UScalar.eq_of_val_eq (by rw [hLx.route.id, he]; exact hr.id.symm)⟩)
   obtain ⟨o2, hf2, hb2⟩ := hfind (.Source d.source) (r.source ∈ rs.map (·.source)) (by simp) (by
-    have hds : d.source = key r.source := hr.source
     constructor
     · rintro ⟨L, hL, hp⟩
       obtain ⟨x, hx, hLx⟩ := hmem L hL
-      simp only [matchesKey, Option.any_some, decide_eq_true_eq] at hp
-      exact List.mem_map.mpr ⟨x, hx, (hk x hx (by rw [← hds, ← hp, hLx.route.source])).symm⟩
+      simp only [matchesKey, Option.any_some] at hp
+      rw [uuriEqModel_matches hLx.route.source hr.source, decide_eq_true_eq] at hp
+      exact List.mem_map.mpr ⟨x, hx, hp⟩
     · intro h
       obtain ⟨x, hx, he⟩ := List.mem_map.mp h
       obtain ⟨L, hL, hLx⟩ := hlaneOf x hx
-      exact ⟨L, hL, by
-        simp only [matchesKey, Option.any_some, decide_eq_true_eq]
-        rw [hLx.route.source, he, hds]⟩)
+      refine ⟨L, hL, ?_⟩
+      simp only [matchesKey, Option.any_some, uuriEqModel_matches hLx.route.source hr.source,
+        decide_eq_true_eq]
+      exact he)
   unfold routing.ValidatedStreamerConfig.impl.add_route
-  rw [(ForwardRoute_new_refines d).2 key r hr]
+  rw [(ForwardRoute_new_refines d).2 r hr]
   by_cases h0 : r.slots ≤ r.capacity
   swap
   · refine ⟨.Err .RetentionExceedsCapacity, c, by simp [h0], fun e he => ?_, fun h => (by cases h)⟩
@@ -253,7 +257,7 @@ theorem ValidatedStreamerConfig_add_route_refines
     cases he
     exact ⟨rfl, by rw [← Bool.not_eq_true, hact]; exact fun h => h.2 hd2, hd2⟩
   rw [ite_eq_right (fun h => hd2 (hb2.mp h))]
-  obtain ⟨v, hv, hv1, hv2, hv3⟩ := RouteLane_new_spec (S := S) (R := R) (key := key) ⟨d⟩ r hr
+  obtain ⟨v, hv, hv1, hv2, hv3⟩ := RouteLane_new_spec (S := S) (R := R) ⟨d⟩ r hr
   simp only [hv, bind_ok]
   by_cases h3 : S.val < r.capacity
   · rw [hv1 h3]
@@ -314,9 +318,9 @@ theorem ValidatedStreamerConfig_add_route_refines
 
 /-- A new kernel denotes the activated deployment: every route in the empty state. -/
 theorem UStreamerKernel_new_refines (c : routing.ValidatedStreamerConfig N S R M E) (rs : List Route)
-    (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State)))) :
+    (hm : TableMatches c.table (rs.map fun r => (r, ({} : State)))) :
     ∃ k st, routing.UStreamerKernel.impl.new c = ok k ∧ activateChecked rs = some st ∧
-      KernelMatches key k st := by
+      KernelMatches k st := by
   have h1 : (rs.map (·.id)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.ids
   have h2 : (rs.map (·.source)).Nodup := by simpa [List.map_map, Function.comp_def] using hm.sources
   have h3 : rs.all (fun r => r.source.concrete) = true := by
@@ -354,18 +358,17 @@ def IngestOutcome (L L' : routing.RouteLane S R M E) (r : Route) (s : State) (f 
 takes the frame, with the outcome of `receiveCore`; an unreserved frame changes no route and counts
 once. The one premise beyond the spec is that no route has used up its 64-bit ordinals. -/
 theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (st : Streamer)
-    (hm : KernelMatches key k st) (f : Frame) (c : carrier.OpaqueCarrier)
-    (hsrc : c.header.source = key f.source)
-    (hc : ∀ x ∈ st.routes, reserves x.1 f = true → CarrierMatches key x.1 f c)
-    (hk : ∀ x ∈ st.routes, key f.source = key x.1.source → f.source = x.1.source)
+    (hm : KernelMatches k st) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hsrc : UriMatches c.header.source f.source)
+    (hc : ∀ x ∈ st.routes, reserves x.1 f = true → CarrierMatches x.1 f c)
     (hmax : ∀ L ∈ lanesOf k.table, L.next.val ≠ 2 ^ 64 - 1)
     (cap : queue.QueueCapacity) (wall : Option Std.U64) (who : CounterOwner) (rev : Reverse) :
     ∃ res k', routing.UStreamerKernel.impl.ingest k c cap wall = ok (res, k') ∧
-      KernelMatches key k'
+      KernelMatches k'
         (Streamer.ingest st f (absCapacity cap) (wall.map (·.val)) who rev) ∧
       ((∃ L ∈ lanesOf k.table, ∃ x ∈ st.routes, reserves x.1 f = true ∧
-          LaneMatches key L x.1 x.2 ∧ ∃ L' ∈ lanesOf k'.table,
-          LaneMatches key L' x.1 (receiveCore x.1 x.2 (.message f) (absCapacity cap)
+          LaneMatches L x.1 x.2 ∧ ∃ L' ∈ lanesOf k'.table,
+          LaneMatches L' x.1 (receiveCore x.1 x.2 (.message f) (absCapacity cap)
             (wall.map (·.val)) who rev) ∧ IngestOutcome L L' x.1 x.2 f cap (wall.map (·.val)) res) ∨
         ((∀ x ∈ st.routes, reserves x.1 f = false) ∧ res = .Unreserved)) := by
   unfold routing.UStreamerKernel.impl.ingest
@@ -376,11 +379,12 @@ theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (
     rw [h1] at hl
     obtain ⟨ypre, y, ypost, hy, hp, hL, hq⟩ := forall₂_split hl
     have hyr : y ∈ st.routes := by rw [hy]; simp
-    simp only [matchesKey, Option.any_some, decide_eq_true_eq] at h2
-    have hfs : f.source = y.1.source := hk y hyr (by rw [← hsrc, ← h2]; exact hL.route.source)
+    simp only [matchesKey, Option.any_some] at h2
+    rw [uuriEqModel_matches hL.route.source hsrc, decide_eq_true_eq] at h2
+    have hfs : f.source = y.1.source := h2.symm
     have hres : reserves y.1 f = true := by simp [reserves, hfs]
     obtain ⟨res, L', ho, _, hL', hd, hnd⟩ := RouteLane_ingest_spec hL f c (hc y hyr hres)
-      (hk y hyr) cap wall rev
+      cap wall rev
     have hLm : L ∈ lanesOf k.table := by rw [h1]; simp
     refine ⟨res, { k with table := back (some L') }, by simp [h3, ho], ?_,
       Or.inl ⟨L, hLm, y, hyr, hres, hL, L', by rw [h4]; simp,
@@ -412,10 +416,11 @@ theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (
       intro x hx
       obtain ⟨L, hL, hLx⟩ := forall₂_mem hm.table.lanes hx
       have := h1 L hL
-      simp only [matchesKey, Option.any_some, decide_eq_false_iff_not] at this
+      simp only [matchesKey, Option.any_some, uuriEqModel_matches hLx.route.source hsrc,
+        decide_eq_false_iff_not] at this
       by_contra hr
       have he : f.source = x.1.source := by simpa [reserves] using hr
-      exact this (by rw [hLx.route.source, hsrc, he])
+      exact this he.symm
     have hany : ¬ st.routes.any (fun x => reserves x.1 f) = true := by
       rw [List.any_eq_true]; rintro ⟨x, hx, hr⟩; rw [hno x hx] at hr; cases hr
     refine ⟨.Unreserved, { k with unreserved := bumpModel k.unreserved },
@@ -430,8 +435,8 @@ theorem UStreamerKernel_ingest_refines (k : routing.UStreamerKernel N S R M E) (
 
 /-- The lane of an identity, or its absence. -/
 theorem lane_query (k : routing.UStreamerKernel N S R M E) (st : Streamer)
-    (hm : KernelMatches key k st) (id : Std.U32) :
-    (∃ L, ∃ x ∈ st.routes, x.1.id = id.val ∧ LaneMatches key L x.1 x.2 ∧
+    (hm : KernelMatches k st) (id : Std.U32) :
+    (∃ L, ∃ x ∈ st.routes, x.1.id = id.val ∧ LaneMatches L x.1 x.2 ∧
         routing.LaneTable.impl.lane k.table (.Id id) = ok (some L)) ∨
       ((∀ x ∈ st.routes, x.1.id ≠ id.val) ∧
         routing.LaneTable.impl.lane k.table (.Id id) = ok none) := by
@@ -456,12 +461,12 @@ def Answers {α : Type} (st : Streamer) (id : Std.U32) (P : α → Route → Sta
 
 /-- `route` finds the deployed route with an identity, which describes the spec route with it. -/
 theorem ValidatedStreamerConfig_route_refines (c : routing.ValidatedStreamerConfig N S R M E)
-    (rs : List Route) (hm : TableMatches key c.table (rs.map fun r => (r, ({} : State))))
+    (rs : List Route) (hm : TableMatches c.table (rs.map fun r => (r, ({} : State))))
     (id : Std.U32) :
     ∃ o, routing.ValidatedStreamerConfig.impl.route c id = ok o ∧
-      ((∃ ρ, ∃ r ∈ rs, o = some ρ ∧ r.id = id.val ∧ RouteMatches key ρ r) ∨
+      ((∃ ρ, ∃ r ∈ rs, o = some ρ ∧ r.id = id.val ∧ RouteMatches ρ r) ∨
         (o = none ∧ ∀ r ∈ rs, r.id ≠ id.val)) := by
-  have hk : KernelMatches key (⟨c.table, forwarding.ZERO_TALLY⟩ : routing.UStreamerKernel N S R M E)
+  have hk : KernelMatches (⟨c.table, forwarding.ZERO_TALLY⟩ : routing.UStreamerKernel N S R M E)
       { routes := rs.map fun r => (r, ({} : State)) } :=
     ⟨hm, by simp [absTally, forwarding.ZERO_TALLY, Streamer.unreservedReport, Tally.ofOrdinal]⟩
   unfold routing.ValidatedStreamerConfig.impl.route
@@ -470,9 +475,46 @@ theorem ValidatedStreamerConfig_route_refines (c : routing.ValidatedStreamerConf
     exact ⟨some L.route, by simp only [h, bind_ok], Or.inl ⟨_, r, hr, rfl, hid, hL.route⟩⟩
   · exact ⟨none, by simp only [h, bind_ok], Or.inr ⟨rfl, fun r hr => hno _ (List.mem_map_of_mem hr)⟩⟩
 
-variable (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches key k st)
+variable (k : routing.UStreamerKernel N S R M E) (st : Streamer) (hm : KernelMatches k st)
   (id : Std.U32)
 include hm
+
+/-- `UStreamerKernel::route` returns the validated route descriptor for `id`, or `none`. -/
+theorem UStreamerKernel_route_refines :
+    ∃ o, routing.UStreamerKernel.impl.route k id = ok o ∧
+      ((∃ ρ, ∃ x ∈ st.routes, o = some ρ ∧ x.1.id = id.val ∧ RouteMatches ρ x.1) ∨
+        (o = none ∧ ∀ x ∈ st.routes, x.1.id ≠ id.val)) := by
+  unfold routing.UStreamerKernel.impl.route
+  rcases lane_query k st hm id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
+  · exact ⟨some L.route, by simp only [h, bind_ok], Or.inl ⟨_, x, hx, rfl, hid, hL.route⟩⟩
+  · exact ⟨none, by simp only [h, bind_ok], Or.inr ⟨rfl, hno⟩⟩
+
+/-- `oldest_parked` returns the head of `State.parked` on the addressed route. -/
+theorem UStreamerKernel_oldest_parked_refines :
+    Answers st id (fun o _ s => o.map (·.val) = s.parked.head?)
+      (routing.UStreamerKernel.impl.oldest_parked k id) := by
+  unfold routing.UStreamerKernel.impl.oldest_parked
+  rcases lane_query k st hm id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
+  · have hst : StagesMatch L.reservations x.2 := fun e he => by
+      obtain ⟨t, ht, hs, _⟩ := hL.tickets e he; simp [ht, hs]
+    obtain ⟨o, ho, hval⟩ := ForwardQueue_oldest_parked_spec L.reservations hL.wf x.2 hL.owners hst
+    exact Or.inl ⟨o, x, hx, hid, by simp [h, ho], hval⟩
+  · exact Or.inr ⟨hno, by simp [h]⟩
+
+/-- `parked_carrier` returns the retained carrier description for an ordinal in `s.owners`, or
+`none` if not retained. -/
+theorem UStreamerKernel_parked_carrier_refines (ord : Std.U64) :
+    Answers st id (fun o r s =>
+        (ord.val ∈ s.owners → ∃ c t, o = some c ∧ s.pending ord.val = some t ∧
+          CarrierMatches r t.frame c) ∧ (ord.val ∉ s.owners → o = none))
+      (routing.UStreamerKernel.impl.parked_carrier k id ord) := by
+  unfold routing.UStreamerKernel.impl.parked_carrier
+  rcases lane_query k st hm id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
+  · have hpc : PendingCarriers x.1 L.reservations x.2 := fun e he =>
+      let ⟨t, ht, _, hc⟩ := hL.tickets e he; ⟨t, ht, hc⟩
+    obtain ⟨o, ho, hspec⟩ := ForwardQueue_carrier_refines x.1 L.reservations hL.wf x.2 hL.owners hpc ord
+    exact Or.inl ⟨o, x, hx, hid, by simp [h, ho], hspec⟩
+  · exact Or.inr ⟨hno, by simp [h]⟩
 
 theorem UStreamerKernel_occupied_refines :
     Answers st id (fun n _ s => n.val = s.occupied.length)
@@ -498,7 +540,7 @@ theorem UStreamerKernel_gate_refines :
       (routing.UStreamerKernel.impl.gate k id) := by
   unfold routing.UStreamerKernel.impl.gate
   rcases lane_query k st hm id with ⟨L, x, hx, hid, hL, h⟩ | ⟨hno, h⟩
-  · exact Or.inl ⟨_, x, hx, hid, by simp [h, lane_gate_eq], lane_gate_spec key L x.1 x.2 hL⟩
+  · exact Or.inl ⟨_, x, hx, hid, by simp [h, lane_gate_eq], lane_gate_spec L x.1 x.2 hL⟩
   · exact Or.inr ⟨hno, by simp [h]⟩
 
 theorem UStreamerKernel_closure_refines :
@@ -543,18 +585,17 @@ theorem UStreamerKernel_losses_refines :
 omit id in
 /-- `route_for` finds the one route whose reservation is the frame's source. -/
 theorem UStreamerKernel_route_for_refines (f : Frame) (c : carrier.OpaqueCarrier)
-    (hsrc : c.header.source = key f.source)
-    (hk : ∀ x ∈ st.routes, key f.source = key x.1.source → f.source = x.1.source) :
+    (hsrc : UriMatches c.header.source f.source) :
     ∃ o, routing.UStreamerKernel.impl.route_for k c = ok o ∧
       o.map (·.val) = (st.routes.find? fun x => reserves x.1 f).map (·.1.id) := by
   unfold routing.UStreamerKernel.impl.route_for
   simp only [carrier.OpaqueCarrier.impl.source, bind_ok]
-  have hiff : ∀ (L : routing.RouteLane S R M E) x, x ∈ st.routes → LaneMatches key L x.1 x.2 →
+  have hiff : ∀ (L : routing.RouteLane S R M E) x, x ∈ st.routes → LaneMatches L x.1 x.2 →
       matchesKey (some L) (.Source c.header.source) = reserves x.1 f := by
-    intro L x hx hL
-    simp only [matchesKey, Option.any_some, hL.route.source, hsrc, reserves]
+    intro L x _ hL
+    simp only [matchesKey, Option.any_some, uuriEqModel_matches hL.route.source hsrc, reserves]
     rw [Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq]
-    exact ⟨fun h => hk x hx h.symm, fun h => by rw [h]⟩
+    exact eq_comm
   rcases lane_mut_spec k.table (.Source c.header.source) (by simp) with
     ⟨pre, L, post, _, h1, h2, h3, _⟩ | ⟨h1, h3, _⟩
   · have hl := hm.table.lanes

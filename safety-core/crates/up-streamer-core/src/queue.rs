@@ -60,7 +60,7 @@ impl core::fmt::Display for QueueError {
 #[cfg(not(charon))]
 impl core::error::Error for QueueError {}
 
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 #[cfg_attr(not(charon), derive(Debug, PartialEq, Eq))]
 struct QueueEntry {
     ordinal: u64,
@@ -68,10 +68,13 @@ struct QueueEntry {
     frame: OpaqueCarrier,
 }
 
-/// The entry at `index`, or `None` past the end.
-fn entry_at<const R: usize>(entries: &[Option<QueueEntry>; R], index: usize) -> Option<QueueEntry> {
-    match entries.get(index) {
-        Some(entry) => *entry,
+/// Take the entry at `index`, leaving `None` in its slot, or `None` past the end.
+fn take_entry<const R: usize>(
+    entries: &mut [Option<QueueEntry>; R],
+    index: usize,
+) -> Option<QueueEntry> {
+    match entries.get_mut(index) {
+        Some(slot) => slot.take(),
         None => None,
     }
 }
@@ -230,7 +233,7 @@ impl<const R: usize> ForwardQueue<R> {
         let mut index = gap;
         while index < R {
             let next = index.saturating_add(1);
-            let moved = entry_at(&self.entries, next);
+            let moved = take_entry(&mut self.entries, next);
             put_entry(&mut self.entries, index, moved);
             index = next;
         }
@@ -239,9 +242,9 @@ impl<const R: usize> ForwardQueue<R> {
 
     /// Park `ordinal` at the runnable tail without duplicating its reservation.
     ///
-    /// A new reservation stores `frame`. A retry moves the existing reservation
-    /// to the tail, even at capacity. It ignores `frame` and keeps the original
-    /// description and deadline until [`remove`](Self::remove).
+    /// A new reservation stores a clone of `frame`. A retry moves the existing
+    /// reservation to the tail, even at capacity. It ignores `frame` and keeps
+    /// the original description and deadline until [`remove`](Self::remove).
     ///
     /// # Errors
     ///
@@ -251,28 +254,32 @@ impl<const R: usize> ForwardQueue<R> {
         match self.position(ordinal) {
             Some(index) => self.repark(index),
             None if self.held >= self.bound => Err(QueueError::Full),
-            None => self.append_parked(ordinal, frame),
+            None => self.append_parked_owned(ordinal, frame.clone()),
         }
     }
 
     /// Requeue a held reservation using only its stored identity and frame.
     fn repark(&mut self, index: usize) -> Result<(), QueueError> {
-        match entry_at(&self.entries, index) {
+        match take_entry(&mut self.entries, index) {
             Some(entry) => {
                 self.close_gap(index);
-                self.append_parked(entry.ordinal, &entry.frame)
+                self.append_parked_owned(entry.ordinal, entry.frame)
             }
             None => Err(QueueError::NotRetained),
         }
     }
 
-    fn append_parked(&mut self, ordinal: u64, frame: &OpaqueCarrier) -> Result<(), QueueError> {
+    fn append_parked_owned(
+        &mut self,
+        ordinal: u64,
+        frame: OpaqueCarrier,
+    ) -> Result<(), QueueError> {
         match self.entries.get_mut(self.held) {
             Some(entry) => {
                 *entry = Some(QueueEntry {
                     ordinal,
                     stage: SettlementState::Parked,
-                    frame: *frame,
+                    frame,
                 });
                 self.held = self.held.saturating_add(1);
                 Ok(())

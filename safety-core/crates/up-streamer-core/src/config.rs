@@ -6,7 +6,7 @@
 //! many monitors a route declares (`M`) or encodings its filter admits (`E`).
 
 use crate::carrier::{CarrierLeg, LoanAccess, NativeIdentity};
-use up_core::UCode;
+use up_core::{UCode, UUri};
 
 /// Static non-waiting overflow strategy.
 #[must_use]
@@ -196,14 +196,15 @@ pub struct QueuePolicy {
 /// [`ForwardRoute::new`](crate::ForwardRoute::new).
 ///
 /// `M` monitors can be declared and the encoding filter admits up to `E`
-/// representations. `Clone` but not `Copy`, since its size depends on both.
+/// representations. `Clone` but not `Copy`, since it owns a concrete [`UUri`]
+/// and depends on both capacities.
 #[must_use]
 #[cfg_attr(not(charon), derive(Clone, Debug, PartialEq, Eq))]
 pub struct RouteDescriptor<const M: usize, const E: usize> {
     /// Route identity, unique in the deployment.
     pub id: u32,
-    /// Exact reserved-address key of the ingress source, unique in the deployment.
-    pub source: u64,
+    /// Exact concrete reserved source address, unique in the deployment.
+    pub source: UUri,
     /// Legs and loan access.
     pub path: RoutePath,
     /// Accepted payload representations.
@@ -228,6 +229,8 @@ pub enum RouteConfigError {
     RetentionExceedsCapacity,
     /// A monitor follows an unused position, leaving a gap in the setup indices.
     SparseMonitors,
+    /// The reserved source address is invalid or contains a wildcard component.
+    InvalidSource,
     /// The retention is larger than the queue storage `R`.
     RetentionExceedsStorage,
     /// The capacity is larger than the forward-slot storage `S`.
@@ -249,6 +252,7 @@ impl core::fmt::Display for RouteConfigError {
         f.write_str(match self {
             Self::RetentionExceedsCapacity => "retention exceeds the route's own capacity",
             Self::SparseMonitors => "a declared monitor follows an unused position",
+            Self::InvalidSource => "the route source address is invalid or contains a wildcard",
             Self::RetentionExceedsStorage => "retention exceeds the queue storage",
             Self::CapacityExceedsStorage => "capacity exceeds the forward-slot storage",
             Self::DuplicateId => "another route has the same identity",

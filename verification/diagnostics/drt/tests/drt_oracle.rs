@@ -47,6 +47,8 @@ fn drt_corpus_and_comparator_negative_control() -> Result<(), String> {
     let col_checks: &[(&str, &str, usize, &str)] = &[
         // carrier: col 2=status, 5=present, 7=expiry, 8=admit
         ("carrier malformed", "carrier ", 2, "err:malformed"),
+        ("carrier unreserved", "carrier ", 2, "err:unreserved"),
+        ("carrier loan err at ingress", "carrier ", 2, "err:loan"),
         ("carrier ok", "carrier ", 2, "ok"),
         ("carrier absent body", "carrier ", 5, "0"),
         ("carrier present body", "carrier ", 5, "1"),
@@ -86,7 +88,6 @@ fn drt_corpus_and_comparator_negative_control() -> Result<(), String> {
         ("route declares=0", "route ", 9, "0"),
         // forwarding: col 2=repStatus, 3=retryDisp, 4=failDisp, 5=victimCause, 8=covers
         ("forwarding report success none", "forwarding ", 2, "none"),
-        ("forwarding report ack_lost 2", "forwarding ", 2, "2"),
         ("forwarding retry retain", "forwarding ", 3, "retain"),
         ("forwarding fail retain", "forwarding ", 4, "retain"),
         (
@@ -233,6 +234,46 @@ fn drt_corpus_and_comparator_negative_control() -> Result<(), String> {
         if !has_col_substr(&corpus, prefix, col, needle) {
             return Err(format!(
                 "DRT corpus coverage gap: no verdict matched '{label}' ({prefix} col[{col}] contains '{needle}')"
+            ));
+        }
+    }
+
+    // Paired input-row assertion: `ack_lost` input token MUST yield report status `2` (Unknown).
+    if !corpus.iter().any(|c| {
+        c.input.starts_with("forwarding ")
+            && c.input.split_whitespace().nth(7) == Some("ack_lost")
+            && c.rust_verdict.split_whitespace().nth(2) == Some("2")
+    }) {
+        return Err(
+            "DRT corpus coverage gap: no forwarding vector paired input 'ack_lost' with verdict report status '2' (Unknown)"
+                .to_owned(),
+        );
+    }
+
+    // Paired check for composed AckLost non-retryable disposition (`discard:failed:2`).
+    if !corpus.iter().any(|c| {
+        c.input.starts_with("forwarding ")
+            && c.input.split_whitespace().nth(7) == Some("ack_lost")
+            && c.input.split_whitespace().nth(8) == Some("2")
+            && c.rust_verdict.split_whitespace().nth(2) == Some("2")
+            && c.rust_verdict.split_whitespace().nth(3) == Some("discard:failed:2")
+    }) {
+        return Err(
+            "DRT corpus coverage gap: no forwarding vector paired AckLost (status 2) with non-retryable discard:failed:2"
+                .to_owned(),
+        );
+    }
+
+    // Verify fixed native boundary vectors: mismatched declaration, LoanAccess::Invalid,
+    // mismatched egress name, and missing ingress identity all produce `err:loan`.
+    for expected_id in ["route_011", "route_012", "route_013", "route_014"] {
+        if !corpus.iter().any(|c| {
+            c.id == expected_id
+                && c.rust_verdict.split_whitespace().nth(5) == Some("err:loan")
+                && c.rust_verdict.split_whitespace().nth(6) == Some("err:loan")
+        }) {
+            return Err(format!(
+                "DRT corpus coverage gap: fixed native boundary vector {expected_id} missing or did not refuse with err:loan"
             ));
         }
     }

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-use up_core::UUID;
+use up_core::UUri;
 use up_streamer_core::{
-    CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    EnvelopeCheck, ForwardQueue, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueuePolicy,
+    CarrierBody, CarrierLeg, CoverageChange, ForwardQueue, ForwardRoute, LoanAccess, LossCounters,
+    MetadataEvidence, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueuePolicy,
     RetryCodes, RetryPolicy, ReverseReservation, RouteDescriptor, RouteLimits, RoutePath,
     UStreamerKernel, ValidatedStreamerConfig, WorkerWatchdog,
 };
@@ -11,7 +10,7 @@ use up_streamer_core::{
 fn sample_descriptor() -> RouteDescriptor<2, 1> {
     RouteDescriptor {
         id: 1,
-        source: 10,
+        source: UUri::local(10, 1, 1, 0x8001).unwrap(),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
@@ -44,28 +43,17 @@ fn sample_descriptor() -> RouteDescriptor<2, 1> {
 }
 
 fn main() {
-    let header = CarrierHeader {
-        source: 10,
-        id: UUID::NIL,
-        ttl_ms: 50,
-        envelope: EnvelopeCheck::Valid,
-        fields: 0,
-        token_length: 0,
-    };
-    let evidence = MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Unclaimed,
+    let _bad_evidence = MetadataEvidence {
         layout: 0,
+        ..MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Unclaimed)
     };
-
     let _bad_carrier = OpaqueCarrier {
-        header,
         payload: CarrierBody::Absent,
-        evidence,
+        evidence: MetadataEvidence::reused(
+            0,
+            CoverageChange::Unchanged,
+            ProtectionClaim::Unclaimed,
+        ),
     };
     let _bad_codes = RetryCodes { members: u32::MAX };
     let _bad_route = ForwardRoute {

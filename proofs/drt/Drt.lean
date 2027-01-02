@@ -437,17 +437,21 @@ private def inDomain (r : Route) : Cause → Bool
 private def evalCarrier (tokens : Array String) : Except String String := do
   if tokens.size != 8 then throw s!"carrier: expected 8 tokens, got {tokens.size}"
   let id := tokens[1]!
-  let fieldsOverride ← parseOptNat tokens[2]!
+  let routeSrcKey ← parseNat tokens[2]!
   let f ← parseFrame tokens[3]!
   let wall ← parseOptNat tokens[4]!
   let egress ← parseLeg tokens[5]!
   let access ← parseAccess tokens[6]!
   let outLayout ← parseU32 tokens[7]!
-  let effFields := fieldsOverride.getD (width f)
-  if effFields < 5 || effFields > 12 || !f.id.valid then
+  if !f.id.valid then
     return s!"carrier {id} err:malformed"
-  if effFields != width f then
-    throw s!"carrier {id}: fields override {effFields} != width f {width f}"
+  if f.source != uriOfSource routeSrcKey then
+    return s!"carrier {id} err:unreserved"
+  match f.payload with
+  | .native _ ext init _ =>
+    if init < ext then
+      return s!"carrier {id} err:loan"
+  | _ => pure ()
   let expStr := match expiry f wall with
     | none => "ok"
     | some c => causeStr c

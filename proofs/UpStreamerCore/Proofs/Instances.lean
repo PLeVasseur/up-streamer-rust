@@ -4,13 +4,32 @@ import UpStreamerCore.Proofs.Headline
 /-!
 # Derived `Clone` instances and `RouteAdmission` equality
 
-Every `Copy` type clones to itself and `RouteAdmission` equality is structural.
+Every `Copy` type clones to itself, `Clone` structs containing `UUri` clone structurally to
+themselves, and `RouteAdmission` equality is structural.
 -/
 
 open Aeneas Aeneas.Std Result
 open UpStreamerCore
 
 namespace UpStreamerCoreProofs
+
+theorem AuthorityName_clone (x : up_core.uri.AuthorityName) :
+    up_core.uri.AuthorityName.Insts.CoreCloneClone.clone x = ok x := by
+  unfold up_core.uri.AuthorityName.Insts.CoreCloneClone.clone
+  have hcl : core.array.CloneArray.clone core.clone.CloneU8 x.octets = ok x.octets := by
+    have hs := core.array.CloneArray.clone_spec core.clone.CloneU8 x.octets (fun _ _ => rfl)
+    obtain ⟨a, ha, heq⟩ := spec_value hs
+    rw [ha, heq]
+  simp [hcl, lift, core.clone.impls.CloneU8.clone]
+
+theorem EntityId_clone (x : up_core.uri.EntityId) :
+    up_core.uri.EntityId.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem UUri_clone (x : up_core.uri.UUri) :
+    up_core.uri.UUri.Insts.CoreCloneClone.clone x = ok x := uuri_clone_eq x
+
+theorem UUID_clone (x : up_core.uuid.UUID) :
+    up_core.uuid.UUID.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem CarrierLeg_clone (x : carrier.CarrierLeg) : carrier.CarrierLeg.Insts.CoreCloneClone.clone x = ok x := rfl
 
@@ -21,23 +40,23 @@ theorem NativeIdentity_clone (x : carrier.NativeIdentity) :
 
 theorem CarrierBody_clone (x : carrier.CarrierBody) : carrier.CarrierBody.Insts.CoreCloneClone.clone x = ok x := rfl
 
-theorem EnvelopeCheck_clone (x : carrier.EnvelopeCheck) : carrier.EnvelopeCheck.Insts.CoreCloneClone.clone x = ok x := rfl
-
-theorem MetadataReuse_clone (x : carrier.MetadataReuse) : carrier.MetadataReuse.Insts.CoreCloneClone.clone x = ok x := rfl
-
-theorem EgressDecoding_clone (x : carrier.EgressDecoding) : carrier.EgressDecoding.Insts.CoreCloneClone.clone x = ok x := rfl
-
 theorem CoverageChange_clone (x : carrier.CoverageChange) : carrier.CoverageChange.Insts.CoreCloneClone.clone x = ok x := rfl
-
-theorem ConversionEvidence_clone (x : carrier.ConversionEvidence) : carrier.ConversionEvidence.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem ProtectionClaim_clone (x : carrier.ProtectionClaim) : carrier.ProtectionClaim.Insts.CoreCloneClone.clone x = ok x := rfl
 
+theorem MetadataMode_clone (x : carrier.MetadataMode) : carrier.MetadataMode.Insts.CoreCloneClone.clone x = ok x := rfl
+
 theorem MetadataEvidence_clone (x : carrier.MetadataEvidence) : carrier.MetadataEvidence.Insts.CoreCloneClone.clone x = ok x := rfl
 
-theorem CarrierHeader_clone (x : carrier.CarrierHeader) : carrier.CarrierHeader.Insts.CoreCloneClone.clone x = ok x := rfl
+theorem CarrierHeader_clone (x : carrier.CarrierHeader) :
+    carrier.CarrierHeader.Insts.CoreCloneClone.clone x = ok x := by
+  unfold carrier.CarrierHeader.Insts.CoreCloneClone.clone
+  simp [uuri_clone_eq, up_core.uuid.UUID.Insts.CoreCloneClone.clone, lift,
+    core.clone.impls.CloneU32.clone, core.clone.impls.CloneBool.clone,
+    core.clone.impls.CloneU8.clone]
 
-theorem OpaqueCarrier_clone (x : carrier.OpaqueCarrier) : carrier.OpaqueCarrier.Insts.CoreCloneClone.clone x = ok x := rfl
+theorem OpaqueCarrier_clone (x : carrier.OpaqueCarrier) :
+    carrier.OpaqueCarrier.Insts.CoreCloneClone.clone x = ok x := OpaqueCarrier_clone_eq x
 
 theorem MetadataSource_clone (x : carrier.MetadataSource) : carrier.MetadataSource.Insts.CoreCloneClone.clone x = ok x := rfl
 
@@ -77,7 +96,11 @@ theorem QueueCapacity_clone (x : queue.QueueCapacity) : queue.QueueCapacity.Inst
 
 theorem QueueError_clone (x : queue.QueueError) : queue.QueueError.Insts.CoreCloneClone.clone x = ok x := rfl
 
-theorem QueueEntry_clone (x : queue.QueueEntry) : queue.QueueEntry.Insts.CoreCloneClone.clone x = ok x := rfl
+theorem QueueEntry_clone (x : queue.QueueEntry) :
+    queue.QueueEntry.Insts.CoreCloneClone.clone x = ok x := by
+  unfold queue.QueueEntry.Insts.CoreCloneClone.clone
+  simp [lift, core.clone.impls.CloneU64.clone,
+    forwarding.SettlementState.Insts.CoreCloneClone.clone, OpaqueCarrier_clone_eq]
 
 theorem RouteGate_clone (x : routing.RouteGate) : routing.RouteGate.Insts.CoreCloneClone.clone x = ok x := rfl
 
@@ -85,11 +108,19 @@ theorem RouteClosure_clone (x : routing.RouteClosure) : routing.RouteClosure.Ins
 
 theorem RouteError_clone (x : routing.RouteError) : routing.RouteError.Insts.CoreCloneClone.clone x = ok x := rfl
 
+theorem SubmitStart_clone (x : routing.SubmitStart) : routing.SubmitStart.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem SubmitFinish_clone (x : routing.SubmitFinish) : routing.SubmitFinish.Insts.CoreCloneClone.clone x = ok x := rfl
+
 theorem ReservationError_clone (x : routing.ReservationError) : routing.ReservationError.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem RouteAdmission_clone (x : routing.RouteAdmission) : routing.RouteAdmission.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem ForwardSlot_clone (x : slots.ForwardSlot) : slots.ForwardSlot.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem LiveOccurrence_clone (x : slots.LiveOccurrence) : slots.LiveOccurrence.Insts.CoreCloneClone.clone x = ok x := rfl
+
+theorem SlotKey_clone (x : slots.SlotKey) : slots.SlotKey.Insts.CoreCloneClone.clone x = ok x := rfl
 
 theorem LaneKey_clone (x : routing.LaneKey) : routing.LaneKey.Insts.CoreCloneClone.clone x = ok x := rfl
 

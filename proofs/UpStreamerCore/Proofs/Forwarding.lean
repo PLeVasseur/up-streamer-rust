@@ -98,8 +98,8 @@ theorem retry_disposition_eq (ρ : routing.ForwardRoute M E) (x : forwarding.Fai
     by_cases hf : 0 < x.fuel.val <;> cases x.has_room <;>
     simp [hf, UScalar.lt_equiv]
 
-theorem retry_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (x : forwarding.FailedSubmit) :
+theorem retry_disposition_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (x : forwarding.FailedSubmit) :
     ∃ d, forwarding.retry_disposition ρ x = ok d ∧
       absDisposition d = failed r (absStatus x.status) x.has_room x.fuel.val := by
   refine ⟨_, retry_disposition_eq ρ x, ?_⟩
@@ -111,32 +111,53 @@ theorem retry_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRout
   by_cases hf : 0 < x.fuel.val <;> cases t <;> cases e <;> cases x.has_room <;>
     simp [hf, absDisposition, absCause, absStatus]
 
-theorem failure_disposition_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (f : Frame) (c : carrier.OpaqueCarrier)
-    (hc : CarrierMatches key r f c) (t : Ticket) (ht : t.frame = f)
-    (x : forwarding.FailedSubmit) (hfuel : t.fuel = x.fuel.val) (gate : routing.RouteGate)
-    (wall : Option Std.U64) :
+theorem retry_disposition_flag_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (x : forwarding.FailedSubmit) (fuel : Nat)
+    (hfuel : decide (0 < fuel) = decide (0 < x.fuel.val)) :
+    ∃ d, forwarding.retry_disposition ρ x = ok d ∧
+      absDisposition d = failed r (absStatus x.status) x.has_room fuel := by
+  obtain ⟨d, hd, had⟩ := retry_disposition_spec ρ r hr x
+  refine ⟨d, hd, ?_⟩
+  rw [had]
+  unfold failed
+  simp only [gt_iff_lt, hfuel]
+
+theorem failure_disposition_flag_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hc : CarrierMatches r f c) (t : Ticket) (ht : t.frame = f)
+    (x : forwarding.FailedSubmit) (hfuel : decide (0 < t.fuel) = decide (0 < x.fuel.val))
+    (gate : routing.RouteGate) (wall : Option Std.U64) :
     ∃ d, forwarding.failure_disposition ρ c gate wall x = ok d ∧
       absDisposition d =
         postFailure r (isClosed gate) t (wall.map (·.val)) (absStatus x.status) x.has_room := by
-  have hx := expiry_refines key r f c hc wall
+  have hx := expiry_refines r f c hc wall
   unfold postFailure forwarding.failure_disposition
   rw [ht, ← hx, expiry_eq]
   rcases expiryModel c wall with _ | e
   · cases gate with
     | Closed => exact ⟨.Discard (.GatedFailed x.status), by simp, rfl⟩
     | Open =>
-      obtain ⟨d, hd, had⟩ := retry_disposition_spec key ρ r hr x
-      exact ⟨d, by simp [hd], by simp [refusalOf, isClosed, had, hfuel]⟩
+      obtain ⟨d, hd, had⟩ := retry_disposition_flag_spec ρ r hr x t.fuel hfuel
+      exact ⟨d, by simp [hd], by simp [refusalOf, isClosed, had]⟩
   · exact ⟨.Discard e, by simp, rfl⟩
 
-theorem victim_cause_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
-    (c : carrier.OpaqueCarrier) (hc : CarrierMatches key r f c) (s : State) (x : Nat)
+theorem failure_disposition_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (f : Frame) (c : carrier.OpaqueCarrier)
+    (hc : CarrierMatches r f c) (t : Ticket) (ht : t.frame = f)
+    (x : forwarding.FailedSubmit) (hfuel : t.fuel = x.fuel.val) (gate : routing.RouteGate)
+    (wall : Option Std.U64) :
+    ∃ d, forwarding.failure_disposition ρ c gate wall x = ok d ∧
+      absDisposition d =
+        postFailure r (isClosed gate) t (wall.map (·.val)) (absStatus x.status) x.has_room :=
+  failure_disposition_flag_spec ρ r hr f c hc t ht x (by rw [hfuel]) gate wall
+
+theorem victim_cause_spec (r : Route) (f : Frame)
+    (c : carrier.OpaqueCarrier) (hc : CarrierMatches r f c) (s : State) (x : Nat)
     (vt : Ticket) (hp : s.pending x = some vt) (hf : vt.frame = f) (gate : routing.RouteGate)
     (hg : s.gate.isSome = isClosed gate) (wall : Option Std.U64) :
     ∃ e, forwarding.victim_cause c gate wall = ok e ∧
       absCause e = victimCause s x (wall.map (·.val)) := by
-  have hx := expiry_refines key r f c hc wall
+  have hx := expiry_refines r f c hc wall
   unfold victimCause forwarding.victim_cause
   simp only [hp, hf, hg]
   rw [← hx, expiry_eq]
@@ -148,8 +169,8 @@ theorem victim_cause_spec (key : Uri → Std.U64) (r : Route) (f : Frame)
 
 /-! ## Attempt plans and transport reports -/
 
-theorem ForwardAttempt_plan_spec (key : Uri → Std.U64) (ρ : routing.ForwardRoute M E) (r : Route)
-    (hr : RouteMatches key ρ r) (b : carrier.CarrierBody) (f : Frame)
+theorem ForwardAttempt_plan_spec (ρ : routing.ForwardRoute M E) (r : Route)
+    (hr : RouteMatches ρ r) (b : carrier.CarrierBody) (f : Frame)
     (hb : BodyMatches b f.payload) (ordinal : Std.U64) (n : Std.U32) :
     ∃ a, forwarding.ForwardAttempt.impl.plan ρ ordinal n b = ok a ∧
       a.loan.map (fun k => (k.route.val, k.ordinal.val, k.attempt.val)) =

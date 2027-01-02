@@ -331,9 +331,9 @@ impl ForwardAttempt {
 pub struct FailedSubmit {
     /// Status that decided the failure, from [`ForwardReport::failure_status`].
     pub status: RefusalCode,
-    /// Whether the occurrence has or can get a reservation, from
-    /// [`ForwardQueue::has_room`](crate::ForwardQueue::has_room) on the worker's
-    /// own queue. This is not a query of the kernel's private reservations.
+    /// Whether the occurrence has or can get a reservation.
+    /// [`UStreamerKernel::finish_submit`](crate::UStreamerKernel::finish_submit)
+    /// samples this directly from the kernel's private route queue.
     pub has_room: bool,
     /// Attempts left.
     pub fuel: u8,

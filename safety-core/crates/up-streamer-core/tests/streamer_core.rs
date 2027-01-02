@@ -3,20 +3,22 @@
 
 //! Admission precedence, placement, retention, eviction, retry and accounting.
 
-use up_core::{RefusalCode, UCode, UUID};
+use up_core::{
+    EncodingId, LeaseEvidence, LoanAccessClass, RefusalCode, TopicAddress, UAttributesRef, UCode,
+    UMessageType, UPriority, UUri, UUID,
+};
 use up_streamer_core::{
-    failure_disposition, retry_disposition, victim_cause, AttemptKey, CarrierBody, CarrierHeader,
-    CarrierLeg, CarrierPlacement, ConversionEvidence, CoverageChange, EgressDecoding,
-    EncodingFilter, EnvelopeCheck, FailedSubmit, ForwardAttempt, ForwardDisposition, ForwardError,
-    ForwardQueue, ForwardReport, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, MetadataSource, NativeIdentity, OpaqueCarrier, OverflowStrategy, PayloadPolicy,
-    ProtectionClaim, QueueCapacity, QueueError, QueuePolicy, ReservationError, RetryCodes,
-    RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure, RouteConfigError,
-    RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath, SettlementState,
-    UStreamerKernel, ValidatedStreamerConfig, WatchdogError, WorkerWatchdog,
+    failure_disposition, retry_disposition, victim_cause, AttemptKey, CarrierBody, CarrierLeg,
+    CarrierPlacement, CoverageChange, EncodingFilter, FailedSubmit, ForwardAttempt,
+    ForwardDisposition, ForwardError, ForwardQueue, ForwardReport, ForwardRoute, LoanAccess,
+    LossCounters, MetadataEvidence, MetadataSource, NativeIdentity, OpaqueCarrier,
+    OverflowStrategy, PayloadPolicy, ProtectionClaim, QueueCapacity, QueueError, QueuePolicy,
+    ReservationError, RetryCodes, RetryPolicy, ReverseReservation, RouteAdmission, RouteClosure,
+    RouteConfigError, RouteDescriptor, RouteError, RouteGate, RouteLimits, RoutePath,
+    SettlementState, SubmitFinish, SubmitStart, UStreamerKernel, ValidatedStreamerConfig,
+    WatchdogError, WorkerWatchdog,
 };
 
-/// The parent slice's fixed sizes, now one deployment's choice.
 type Config = ValidatedStreamerConfig<2, 8, 4, 2, 2>;
 type Kernel = UStreamerKernel<2, 8, 4, 2, 2>;
 type Descriptor = RouteDescriptor<2, 2>;
@@ -24,6 +26,10 @@ type Route = ForwardRoute<2, 2>;
 
 /// Creation at 1000 ms.
 const CREATED_1000: u64 = 1000 << 16 | 0x7000;
+
+fn topic(service: u16) -> UUri {
+    UUri::local(service, 1, 1, 0x8001).expect("concrete topic")
+}
 
 fn refused(code: UCode) -> RefusalCode {
     match RefusalCode::from_code(code) {
@@ -49,26 +55,16 @@ fn submit(status: RefusalCode, has_room: bool, fuel: u8) -> FailedSubmit {
 }
 
 fn evidence() -> MetadataEvidence {
-    MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Claimed,
-        layout: 0,
-    }
+    MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Claimed)
 }
 
-fn header(source: u64, ttl_ms: u32) -> CarrierHeader {
-    CarrierHeader {
-        source,
-        id: UUID::from_words(CREATED_1000, 1 << 63),
-        ttl_ms,
-        envelope: EnvelopeCheck::Valid,
-        fields: 6,
-        token_length: 0,
-    }
+fn publish_attrs<'a>(source: &'a UUri, ttl_ms: u32) -> UAttributesRef<'a> {
+    UAttributesRef::publish(
+        UUID::from_words(CREATED_1000, 1 << 63),
+        TopicAddress::new(source).expect("topic"),
+    )
+    .expect("valid id")
+    .with_ttl(ttl_ms)
 }
 
 fn serialized(length: u64) -> CarrierBody {
@@ -78,14 +74,73 @@ fn serialized(length: u64) -> CarrierBody {
     }
 }
 
-fn carrier(source: u64, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
-    match OpaqueCarrier::new(header(source, ttl_ms), body, evidence()) {
-        Ok(carrier) => carrier,
-        Err(_) => panic!("reference carrier"),
-    }
+fn carrier_with(
+    source: &UUri,
+    ttl_ms: u32,
+    body: CarrierBody,
+    meta: MetadataEvidence,
+) -> OpaqueCarrier {
+    let mut attrs = publish_attrs(source, ttl_ms);
+    let (payload_len, native_repr, lease) = match body {
+        CarrierBody::Absent => (
+            None,
+            None,
+            LeaseEvidence {
+                payload_base: 0,
+                payload_align: 64,
+                extent: 0,
+                initialized_len: 0,
+                generation: 0,
+                access_class: LoanAccessClass::Held,
+            },
+        ),
+        CarrierBody::Serialized { encoding, length } => {
+            attrs.encoding = Some(EncodingId(encoding));
+            let len = u32::try_from(length).expect("u32 length");
+            (
+                Some(len),
+                None,
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: len,
+                    initialized_len: len,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+        CarrierBody::Loaned {
+            representation,
+            extent,
+            initialized,
+        } => {
+            let ext = u32::try_from(extent).expect("u32 extent");
+            let init = u32::try_from(initialized).expect("u32 initialized");
+            (
+                Some(ext),
+                Some(representation),
+                LeaseEvidence {
+                    payload_base: 64,
+                    payload_align: 64,
+                    extent: init.max(ext),
+                    initialized_len: init,
+                    generation: 1,
+                    access_class: LoanAccessClass::Held,
+                },
+            )
+        }
+    };
+    OpaqueCarrier::from_ingress(&attrs, source, payload_len, native_repr, lease, meta)
+        .expect("reference carrier")
 }
 
-fn descriptor(id: u32, source: u64) -> Descriptor {
+fn carrier(service: u16, ttl_ms: u32, body: CarrierBody) -> OpaqueCarrier {
+    let src = topic(service);
+    carrier_with(&src, ttl_ms, body, evidence())
+}
+
+fn descriptor(id: u32, service: u16) -> Descriptor {
     let codes = RetryCodes::new().including(UCode::Unavailable);
     let native = Some(NativeIdentity {
         name: 9,
@@ -94,7 +149,7 @@ fn descriptor(id: u32, source: u64) -> Descriptor {
     });
     RouteDescriptor {
         id,
-        source,
+        source: topic(service),
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,
@@ -127,10 +182,7 @@ fn descriptor(id: u32, source: u64) -> Descriptor {
 }
 
 fn route(descriptor: Descriptor) -> Route {
-    match ForwardRoute::new(descriptor) {
-        Ok(route) => route,
-        Err(_) => panic!("reference route"),
-    }
+    ForwardRoute::new(descriptor).expect("reference route")
 }
 
 fn deploy<const L: usize>(routes: [Descriptor; L]) -> Result<Config, RouteConfigError> {
@@ -142,53 +194,43 @@ fn deploy<const L: usize>(routes: [Descriptor; L]) -> Result<Config, RouteConfig
 }
 
 fn kernel<const L: usize>(routes: [Descriptor; L]) -> Kernel {
-    match deploy(routes) {
-        Ok(config) => Kernel::new(config),
-        Err(_) => panic!("reference deployment"),
-    }
+    Kernel::new(deploy(routes).expect("reference deployment"))
 }
 
 #[test]
-fn carrier_rejects_unrecognizable_headers() {
-    let mut short = header(1, 0);
-    short.fields = 4;
-    let mut long = header(1, 0);
-    long.fields = 13;
-    let mut nil_id = header(1, 50);
-    nil_id.id = UUID::NIL;
-    let mut v4_id = header(1, 50);
-    v4_id.id = UUID::from_words((1000 << 16) | 0x4000, 1 << 63);
-    let mut bad_variant = header(1, 50);
-    bad_variant.id = UUID::from_words(CREATED_1000, 0xc000_0000_0000_0000);
-    assert!(
-        OpaqueCarrier::new(short, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-    );
-    assert!(
-        OpaqueCarrier::new(long, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-    );
-    assert!(
-        OpaqueCarrier::new(nil_id, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-    );
-    assert!(
-        OpaqueCarrier::new(v4_id, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-    );
-    assert!(
-        OpaqueCarrier::new(bad_variant, CarrierBody::Absent, evidence()).err()
-            == Some(ForwardError::Malformed)
-    );
+fn carrier_rejects_unrecognizable_headers_and_leases() {
+    let src = topic(1);
+    let absent_lease = LeaseEvidence {
+        payload_base: 0,
+        payload_align: 64,
+        extent: 0,
+        initialized_len: 0,
+        generation: 0,
+        access_class: LoanAccessClass::Held,
+    };
+    let mut attrs = publish_attrs(&src, 50);
+    for bad_id in [
+        None,
+        Some(UUID::NIL),
+        Some(UUID::from_words((1000 << 16) | 0x4000, 1 << 63)),
+        Some(UUID::from_words(CREATED_1000, 0xc000_0000_0000_0000)),
+    ] {
+        attrs.id = bad_id;
+        assert_eq!(
+            OpaqueCarrier::from_ingress(&attrs, &src, None, None, absent_lease, evidence()),
+            Err(ForwardError::Malformed)
+        );
+    }
+
     let c = carrier(5, 0, serialized(3));
-    assert!(c.source() == 5 && c.created_ms() == 1000 && c.body() == serialized(3));
+    assert!(*c.source() == topic(5) && c.created_ms() == 1000 && c.body() == serialized(3));
     assert!(c.body().size() == 3 && c.body().is_present() && !CarrierBody::Absent.is_present());
     let loan = CarrierBody::Loaned {
         representation: 9,
         extent: 40,
         initialized: 40,
     };
-    assert!(loan.size() == 40 && carrier(5, 0, loan).header_width() == 7 && c.header_width() == 6);
+    assert!(loan.size() == 40 && carrier(5, 0, loan).header_width() == 6 && c.header_width() == 6);
 }
 
 #[test]
@@ -245,6 +287,9 @@ fn route_validation_bounds() {
     d.queue.capacity = 1;
     assert!(ForwardRoute::new(d).err() == Some(RouteConfigError::RetentionExceedsCapacity));
     let mut d = descriptor(1, 1);
+    d.source = UUri::any();
+    assert!(ForwardRoute::new(d).err() == Some(RouteConfigError::InvalidSource));
+    let mut d = descriptor(1, 1);
     d.queue.retention = 5;
     assert!(deploy([d]).err() == Some(RouteConfigError::RetentionExceedsStorage));
     let mut d = descriptor(1, 1);
@@ -291,37 +336,72 @@ fn payload_checks_loans_and_filters() {
 
 #[test]
 fn limits_follow_the_fixed_order() {
+    let src1 = topic(1);
     let r = route(descriptor(1, 1));
     assert!(r.reserves(&carrier(1, 0, CarrierBody::Absent)));
     assert!(!r.reserves(&carrier(2, 0, CarrierBody::Absent)));
     assert!(r.check_limits(&carrier(2, 0, CarrierBody::Absent)) == Err(ForwardError::Unreserved));
-    let mut h = header(1, 0);
-    h.envelope = EnvelopeCheck::Invalid;
-    let bad = match OpaqueCarrier::new(h, CarrierBody::Absent, evidence()) {
-        Ok(c) => c,
-        Err(_) => panic!("well-sized header"),
+
+    // Invalid envelope (Publish with request_id set) fails EnvelopeUnrepresentable.
+    let mut bad_attrs = publish_attrs(&src1, 0);
+    bad_attrs.request_id = Some(UUID::from_words(CREATED_1000, 1 << 63));
+    let absent_lease = LeaseEvidence {
+        payload_base: 0,
+        payload_align: 64,
+        extent: 0,
+        initialized_len: 0,
+        generation: 0,
+        access_class: LoanAccessClass::Held,
     };
+    let bad = OpaqueCarrier::from_ingress(&bad_attrs, &src1, None, None, absent_lease, evidence())
+        .expect("constructible carrier with invalid envelope");
     assert!(r.check_limits(&bad) == Err(ForwardError::EnvelopeUnrepresentable));
-    let mut m = evidence();
-    m.raw_decoding = EgressDecoding::Mismatch;
-    let unsupported = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
-        Ok(c) => c,
-        Err(_) => panic!("well-sized header"),
-    };
+
+    let unsupported = carrier_with(
+        &src1,
+        0,
+        CarrierBody::Absent,
+        MetadataEvidence::unsupported(0),
+    );
     assert!(r.check_limits(&unsupported) == Err(ForwardError::MetadataUnsupported));
     assert!(r.check_limits(&carrier(1, 0, serialized(65))) == Err(ForwardError::PayloadTooLarge));
-    let mut t = header(1, 0);
-    t.token_length = 9;
-    let long = match OpaqueCarrier::new(t, CarrierBody::Absent, evidence()) {
-        Ok(c) => c,
-        Err(_) => panic!("well-sized header"),
+
+    // Request with a 9-byte token passes envelope validation and hits TokenTooLong.
+    let req_source = UUri::local(1, 1, 1, 0).expect("reply source");
+    let req_sink = UUri::local(2, 1, 1, 1).expect("method sink");
+    let req_attrs = UAttributesRef {
+        kind: Some(UMessageType::Request),
+        id: Some(UUID::from_words(CREATED_1000, 1 << 63)),
+        source: Some(&req_source),
+        sink: Some(&req_sink),
+        priority: UPriority::CS4.to_i32(),
+        ttl: 50,
+        permission_level: None,
+        token: Some(b"123456789"),
+        request_id: None,
+        commstatus: None,
+        traceparent: None,
+        encoding: None,
     };
-    assert!(r.check_limits(&long) == Err(ForwardError::TokenTooLong));
+    let mut req_desc = descriptor(1, 1);
+    req_desc.source = req_source.clone();
+    let req_route = route(req_desc);
+    let long = OpaqueCarrier::from_ingress(
+        &req_attrs,
+        &req_source,
+        None,
+        None,
+        absent_lease,
+        evidence(),
+    )
+    .expect("valid request carrier");
+    assert!(req_route.check_limits(&long) == Err(ForwardError::TokenTooLong));
     assert!(r.check_limits(&carrier(1, 0, serialized(64))).is_ok());
 }
 
 #[test]
 fn refusal_and_admission_placement() {
+    let src1 = topic(1);
     let r = route(descriptor(1, 1));
     let c = carrier(1, 10, serialized(4));
     assert!(r.check_frame(&c, RouteGate::Open, None) == Err(ForwardError::ClockUnreadable));
@@ -338,22 +418,17 @@ fn refusal_and_admission_placement() {
         copies: 1,
     };
     assert!(placement == Ok(expected));
-    let mut m = evidence();
-    m.raw_coverage = CoverageChange::Changed;
-    m.conversion = ConversionEvidence::Present {
-        decoding: EgressDecoding::Exact,
-        coverage: CoverageChange::Unchanged,
-    };
-    m.declared_change = CoverageChange::Changed;
-    m.layout = 3;
-    let converted = match OpaqueCarrier::new(header(1, 0), CarrierBody::Absent, m) {
-        Ok(c) => c,
-        Err(_) => panic!("well-sized header"),
-    };
-    let p = match r.admit(&converted, RouteGate::Open, None) {
-        Ok(p) => p,
-        Err(_) => panic!("sound conversion"),
-    };
+
+    let converted_meta = MetadataEvidence::converted(
+        3,
+        CoverageChange::Unchanged,
+        CoverageChange::Changed,
+        ProtectionClaim::Claimed,
+    );
+    let converted = carrier_with(&src1, 0, CarrierBody::Absent, converted_meta);
+    let p = r
+        .admit(&converted, RouteGate::Open, None)
+        .expect("sound conversion");
     assert!(p.metadata == MetadataSource::Converted && p.rebuilt);
     assert!(p.claim == ProtectionClaim::Unclaimed && p.copies == 0);
 }
@@ -388,10 +463,7 @@ fn retry_codes_membership() {
 #[test]
 fn queue_parks_in_order_and_refuses_when_full() {
     assert!(ForwardQueue::<4>::new(5).err() == Some(RouteConfigError::RetentionExceedsStorage));
-    let mut q = match ForwardQueue::<4>::new(2) {
-        Ok(q) => q,
-        Err(_) => panic!("bounded retention"),
-    };
+    let mut q = ForwardQueue::<4>::new(2).expect("bounded retention");
     let c = carrier(1, 0, CarrierBody::Absent);
     assert!(q.is_empty() && q.retention() == 2 && q.has_room(7));
     assert!(q.park(7, &c).is_ok() && q.park(8, &c).is_ok());
@@ -421,7 +493,6 @@ fn retry_preserves_the_pending_frame_at_capacity() -> Result<(), Box<dyn core::e
         ForwardDisposition::Retain
     );
 
-    // A retry moves the stored ticket, even if supplied a different TTL.
     q.park(13, &no_deadline)?;
     assert_eq!((q.len(), q.oldest_parked()), (2, Some(14)));
     assert_eq!(q.stage(13), Some(SettlementState::Parked));
@@ -438,7 +509,6 @@ fn retry_preserves_the_pending_frame_at_capacity() -> Result<(), Box<dyn core::e
     );
     assert_eq!(no_deadline.check_expiry(Some(1051)), Ok(()));
 
-    // A same-frame retry at capacity also moves exactly one owner.
     q.mark_invoked(14)?;
     q.park(14, &no_deadline)?;
     assert_eq!((q.len(), q.oldest_parked()), (2, Some(13)));
@@ -656,10 +726,7 @@ fn config_refuses_duplicates() {
     let mut bad = descriptor(2, 11);
     bad.queue.retention = 9;
     assert!(refusal(bad) == Some(RouteConfigError::RetentionExceedsCapacity));
-    let config = match deploy([descriptor(1, 10), descriptor(2, 11)]) {
-        Ok(config) => config,
-        Err(_) => panic!("distinct routes"),
-    };
+    let config = deploy([descriptor(1, 10), descriptor(2, 11)]).expect("distinct routes");
     assert!(matches!(config.route(1), Some(r) if r.id() == 1));
     assert!(matches!(config.route(2), Some(r) if r.id() == 2) && config.route(3).is_none());
 }
@@ -805,8 +872,6 @@ fn kernel_parks_and_evicts_oldest() {
         }
     ));
     assert!(k.retained(1) == Ok(2) && k.awaiting_release(1) == Ok(1) && k.occupied(1) == Ok(3));
-    // Evicting ordinal 0 records exactly one `Full` loss for the victim. The
-    // newcomer is retained and does not add a second loss bucket entry.
     assert!(matches!(
         k.losses(1),
         Ok(l) if l.count(ForwardError::Full) == 1
@@ -838,7 +903,6 @@ fn kernel_parks_and_evicts_oldest() {
     assert!(k.forwarded(1, 0).is_ok() && k.retained(1) == Ok(1));
     assert_eq!(k.release(1, 2), Ok(()));
     assert_eq!(k.release(1, 2), Err(RouteError::NotAwaitingRelease));
-    // Newest overflow refuses the third frame and records the `Full` refusal.
     assert!(matches!(
         k.losses(1),
         Ok(l) if l.count(ForwardError::Full) == 1
@@ -846,8 +910,6 @@ fn kernel_parks_and_evicts_oldest() {
     ));
 }
 
-// One representative per loss bucket, including the route's own filter.
-// Failed, RetentionFull and GatedFailed share one send-failure counter.
 fn loss_buckets() -> [ForwardError; 14] {
     [
         ForwardError::Malformed,
@@ -893,7 +955,6 @@ fn assert_losses(k: &Kernel, charged: Option<ForwardError>) -> Result<(), RouteE
 #[test]
 fn eviction_charges_only_the_victims_bucket() -> Result<(), RouteError> {
     let victim = carrier(10, 50, CarrierBody::Absent);
-    // No TTL on the newcomer, so even a missing clock permits admission.
     let newcomer = carrier(10, 0, CarrierBody::Absent);
     for (wall, expected) in [
         (Some(1050), ForwardError::Full),
@@ -994,6 +1055,73 @@ fn kernel_settles_only_live_occurrences() {
 }
 
 #[test]
+fn kernel_submit_custody_retries_and_exhaustion() -> Result<(), RouteError> {
+    let mut k = kernel([descriptor(1, 10)]);
+    let c = carrier(10, 50, serialized(4));
+    assert!(matches!(
+        k.ingest(&c, QueueCapacity::Available, Some(1000)),
+        RouteAdmission::Admitted {
+            route: 1,
+            ordinal: 0,
+            ..
+        }
+    ));
+    assert_eq!(
+        k.finish_submit(1, 0, &c, ForwardReport::Success, Some(1000)),
+        Err(RouteError::NotInvoked)
+    );
+    assert!(matches!(
+        k.start_submit(1, 0, &c, Some(1000))?,
+        SubmitStart::Invoked { attempt: 0, .. }
+    ));
+    assert_eq!(
+        k.start_submit(1, 0, &c, Some(1000)),
+        Err(RouteError::AlreadyInvoked)
+    );
+    assert_eq!(
+        k.finish_submit(
+            1,
+            0,
+            &c,
+            ForwardReport::Failure {
+                status: unavailable()
+            },
+            Some(1000)
+        )?,
+        SubmitFinish::Retained
+    );
+    assert_eq!(k.retained(1)?, 1);
+    assert_eq!(k.oldest_parked(1)?, Some(0));
+    assert_eq!(k.parked_carrier(1, 0)?, Some(&c));
+    assert!(matches!(
+        k.start_submit(1, 0, &c, Some(1000))?,
+        SubmitStart::Invoked { attempt: 1, .. }
+    ));
+    assert_eq!(k.oldest_parked(1)?, None);
+    assert_eq!(
+        k.finish_submit(
+            1,
+            0,
+            &c,
+            ForwardReport::Failure {
+                status: unavailable()
+            },
+            Some(1000)
+        )?,
+        SubmitFinish::Discarded {
+            cause: ForwardError::Failed {
+                status: unavailable()
+            }
+        }
+    );
+    assert_eq!(k.awaiting_release(1)?, 1);
+    k.release(1, 0)?;
+    assert_eq!(k.occupied(1)?, 0);
+    assert!(!k.has_internal_fault(1)?);
+    Ok(())
+}
+
+#[test]
 fn kernel_capacity_bounds_takes() {
     let mut d = descriptor(1, 10);
     d.queue.capacity = 2;
@@ -1044,10 +1172,8 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
             }
     );
 
-    // Matching declared, ingress, and egress identity with positive alignment succeeds.
     assert!(route(descriptor(1, 1)).check_body(&loan).is_ok());
 
-    // Mismatched encoding across legs fails closed.
     let mut bad_enc = descriptor(1, 1);
     bad_enc.path.egress_native = Some(NativeIdentity {
         encoding: 2,
@@ -1055,7 +1181,6 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
     });
     assert!(route(bad_enc).check_body(&loan) == Err(ForwardError::LoanRejected));
 
-    // Mismatched alignment across legs fails closed.
     let mut bad_align_diff = descriptor(1, 1);
     bad_align_diff.path.egress_native = Some(NativeIdentity {
         alignment: 16,
@@ -1063,7 +1188,6 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
     });
     assert!(route(bad_align_diff).check_body(&loan) == Err(ForwardError::LoanRejected));
 
-    // Zero alignment fails closed even when declared and equal across legs.
     let zero_align = Some(NativeIdentity {
         alignment: 0,
         ..good_id
@@ -1074,13 +1198,10 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
     bad_zero.path.egress_native = zero_align;
     assert!(route(bad_zero).check_body(&loan) == Err(ForwardError::LoanRejected));
 
-    // Undeclared identity fails closed.
     let mut undeclared = descriptor(1, 1);
     undeclared.payload.declared_native = None;
     assert!(route(undeclared).check_body(&loan) == Err(ForwardError::LoanRejected));
 
-    // Unbound ingress or egress native identity fails closed on loans,
-    // while absent and serialized payloads remain admitted.
     let mut unbound = descriptor(1, 1);
     unbound.path.egress_native = None;
     let unbound_route = route(unbound);
@@ -1088,7 +1209,6 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
     assert!(unbound_route.check_body(&CarrierBody::Absent).is_ok());
     assert!(unbound_route.check_body(&serialized(8)).is_ok());
 
-    // Live kernel ingest refuses a native frame with mismatched leg identity.
     let mut k_bad = kernel([descriptor(1, 10)]);
     let wrong_repr = carrier(
         10,
@@ -1111,12 +1231,10 @@ fn native_identity_enforces_no_transcoding_and_alignment() {
 #[test]
 fn ack_lost_does_not_retry_under_default_unavailable_policy() {
     let r = route(descriptor(1, 1));
-    let lost_status = match ForwardReport::AckLost.failure_status() {
-        Some(status) => status,
-        None => panic!("AckLost decides a failure status"),
-    };
+    let lost_status = ForwardReport::AckLost
+        .failure_status()
+        .expect("AckLost decides a failure status");
     assert!(lost_status == refused(UCode::Unknown));
-    // Default policy only lists Unavailable -> AckLost (Unknown) is discarded, never retried.
     assert!(
         retry_disposition(&r, submit(lost_status, true, 1))
             == ForwardDisposition::Discard {
@@ -1125,7 +1243,6 @@ fn ack_lost_does_not_retry_under_default_unavailable_policy() {
                 }
             }
     );
-    // Explicit opt-in of Unknown on both transient and eligible permits retry.
     let mut opt_in = descriptor(1, 1);
     opt_in.retry.transient = opt_in.retry.transient.including(UCode::Unknown);
     opt_in.retry.eligible = opt_in.retry.eligible.including(UCode::Unknown);

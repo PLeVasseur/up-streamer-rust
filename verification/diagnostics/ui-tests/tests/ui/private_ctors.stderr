@@ -1,85 +1,15 @@
-error[E0451]: fields `header`, `payload` and `evidence` of struct `OpaqueCarrier` are private
-  --> tests/ui/private_ctors.rs:66:9
+error: cannot construct `OpaqueCarrier` with struct literal syntax due to private fields
+  --> tests/ui/private_ctors.rs:50:24
    |
-65 |     let _bad_carrier = OpaqueCarrier {
-   |                        ------------- in this type
-66 |         header,
-   |         ^^^^^^ private field
-67 |         payload: CarrierBody::Absent,
-   |         ^^^^^^^ private field
-68 |         evidence,
-   |         ^^^^^^^^ private field
-
-error[E0451]: field `members` of struct `RetryCodes` is private
-  --> tests/ui/private_ctors.rs:70:35
+50 |       let _bad_carrier = OpaqueCarrier {
+   |                          ^^^^^^^^^^^^^
+51 |           payload: CarrierBody::Absent,
+   |           ---------------------------- private field
+52 | /         evidence: MetadataEvidence::reused(
+53 | |             0,
+54 | |             CoverageChange::Unchanged,
+55 | |             ProtectionClaim::Unclaimed,
+56 | |         ),
+   | |_________- private field
    |
-70 |     let _bad_codes = RetryCodes { members: u32::MAX };
-   |                                   ^^^^^^^ private field
-
-error[E0451]: field `descriptor` of struct `ForwardRoute` is private
-  --> tests/ui/private_ctors.rs:72:9
-   |
-71 |     let _bad_route = ForwardRoute {
-   |                      ------------ in this type
-72 |         descriptor: sample_descriptor(),
-   |         ^^^^^^^^^^ private field
-
-error[E0451]: field `holder` of struct `ReverseReservation` is private
-  --> tests/ui/private_ctors.rs:74:45
-   |
-74 |     let _bad_reverse = ReverseReservation { holder: Some(99) };
-   |                                             ^^^^^^ private field
-
-error[E0451]: fields `entries`, `held` and `bound` of struct `ForwardQueue` are private
-  --> tests/ui/private_ctors.rs:76:9
-   |
-75 |     let _bad_queue = ForwardQueue::<2> {
-   |                      ----------------- in this type
-76 |         entries: [None, None],
-   |         ^^^^^^^ private field
-77 |         held: 99,
-   |         ^^^^ private field
-78 |         bound: 99,
-   |         ^^^^^ private field
-
-error[E0451]: fields `budgets` and `spent` of struct `WorkerWatchdog` are private
-  --> tests/ui/private_ctors.rs:81:9
-   |
-80 |     let _bad_watchdog = WorkerWatchdog::<2> {
-   |                         ------------------- in this type
-81 |         budgets: [1, 1],
-   |         ^^^^^^^ private field
-82 |         spent: [99, 99],
-   |         ^^^^^ private field
-
-error[E0451]: fields `malformed`, `expired`, `clock`, `gated`, `unreserved`, `loan`, `metadata`, `encoding`, `payload`, `token`, `envelope`, `unauthorized`, `full`, `failed` and `filter` of struct `LossCounters` are private
-  --> tests/ui/private_ctors.rs:85:9
-   |
-84 |     let _bad_losses = LossCounters {
-   |                       ------------ in this type
-85 |         filter: Some(6),
-   |         ^^^^^^^^^^^^^^^ private field
-86 |         ..LossCounters::new(None)
-   |           ^^^^^^^^^^^^^^^^^^^^^^^ fields `malformed`, `expired`, `clock`, `gated`, `unreserved`, `loan`, `metadata`, `encoding`, `payload`, `token`, `envelope`, `unauthorized`, `full` and `failed` are private
-
-error[E0451]: field `table` of struct `ValidatedStreamerConfig` is private
-  --> tests/ui/private_ctors.rs:89:11
-   |
-88 |     let _bad_config = ValidatedStreamerConfig::<1, 2, 1, 2, 1> {
-   |                       ---------------------------------------- in this type
-89 |         ..ValidatedStreamerConfig::new()
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `table` is private
-
-error[E0451]: fields `table` and `unreserved` of struct `UStreamerKernel` are private
-  --> tests/ui/private_ctors.rs:92:11
-   |
-91 |     let _bad_kernel = UStreamerKernel::<1, 2, 1, 2, 1> {
-   |                       -------------------------------- in this type
-92 |         ..UStreamerKernel::new(ValidatedStreamerConfig::new())
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ fields `table` and `unreserved` are private
-
-error: type `up_streamer_core::queue::QueueEntry` is private
-  --> tests/ui/private_ctors.rs:76:18
-   |
-76 |         entries: [None, None],
-   |                  ^^^^^^^^^^^^ private type
+   = note: ...and other private field `header` that was not provided

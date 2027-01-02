@@ -1,40 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-use up_core::UUID;
+use up_core::{LeaseEvidence, LoanAccessClass, TopicAddress, UAttributesRef, UUri, UUID};
 use up_streamer_core::{
-    CarrierBody, CarrierHeader, CarrierLeg, ConversionEvidence, CoverageChange, EgressDecoding,
-    EnvelopeCheck, ForwardQueue, ForwardRoute, LoanAccess, LossCounters, MetadataEvidence,
-    MetadataReuse, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueuePolicy,
+    CarrierLeg, CoverageChange, ForwardQueue, ForwardRoute, LoanAccess, LossCounters,
+    MetadataEvidence, OpaqueCarrier, OverflowStrategy, PayloadPolicy, ProtectionClaim, QueuePolicy,
     RetryCodes, RetryPolicy, ReverseReservation, RouteDescriptor, RouteLimits, RoutePath,
     UStreamerKernel, ValidatedStreamerConfig, WorkerWatchdog,
 };
 
 fn mutate_private_fields() {
-    let header = CarrierHeader {
-        source: 10,
-        id: UUID::from_words((1000 << 16) | 0x7000, 1 << 63),
-        ttl_ms: 50,
-        envelope: EnvelopeCheck::Valid,
-        fields: 6,
-        token_length: 0,
+    let source = UUri::local(10, 1, 1, 0x8001).unwrap();
+    let id = UUID::from_words((1000 << 16) | 0x7000, 1 << 63);
+    let attrs = UAttributesRef::publish(id, TopicAddress::new(&source).unwrap())
+        .unwrap()
+        .with_ttl(50);
+    let lease = LeaseEvidence {
+        payload_base: 0,
+        payload_align: 64,
+        extent: 0,
+        initialized_len: 0,
+        generation: 0,
+        access_class: LoanAccessClass::Held,
     };
-    let evidence = MetadataEvidence {
-        reuse: MetadataReuse::Eligible,
-        raw_decoding: EgressDecoding::Exact,
-        raw_coverage: CoverageChange::Unchanged,
-        conversion: ConversionEvidence::Absent,
-        declared_change: CoverageChange::Unchanged,
-        claim: ProtectionClaim::Unclaimed,
-        layout: 0,
-    };
-    let mut carrier = OpaqueCarrier::new(header, CarrierBody::Absent, evidence).unwrap();
-    carrier.header.id = UUID::NIL;
+    let mut evidence =
+        MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Unclaimed);
+    evidence.layout = 7;
+
+    let mut carrier =
+        OpaqueCarrier::from_ingress(&attrs, &source, None, None, lease, evidence).unwrap();
+    let _ = &mut carrier.header;
 
     let mut codes = RetryCodes::new();
     codes.members = u32::MAX;
 
     let mut route = ForwardRoute::new(RouteDescriptor::<2, 1> {
         id: 1,
-        source: 10,
+        source,
         path: RoutePath {
             ingress: CarrierLeg::Slot,
             egress: CarrierLeg::Slot,

@@ -4,8 +4,9 @@
 > `PRODUCTION = NO-GO` · `SILICON_QUALIFICATION = NO-GO` · `ASIL-B = NO-GO` · `QEMU_EMULATED_ONLY` · `PRODUCT_QUALIFICATION_PASS = false`
 
 Quality Management (`qm/`) Rust library (`qm/crates/up-streamer/`) wrapping the
-verified `up-streamer-core` kernel (`safety-core/crates/up-streamer-core/`) with zero wire
-payload or metadata decoding and zero third-party dependencies.
+`up-streamer-core` kernel and generic forwarding driver
+(`safety-core/crates/up-streamer-core/`) with zero wire payload or metadata
+decoding and zero third-party dependencies.
 
 ## Scope and Honesty Boundary
 
@@ -15,7 +16,8 @@ payload or metadata decoding and zero third-party dependencies.
   Lean 4 / Aeneas and makes **no** safety, ASIL, certification, shared-memory (SHM), network
   delivery, end-to-end (E2E) protection, or zero-copy claim.
 - **Synchronous single-slot adapter:** Configures `UStreamerKernel<1, 1, 0, 0, 1>` (1 route,
-  1 forward slot, 0 retention, 0 retries) without decoding or copying opaque payload bytes.
+  1 forward slot, 0 retention, 0 retries) and delegates submit custody and transport forwarding
+  to `up_streamer_core::ForwardDriver`.
 
 ## Verification
 
