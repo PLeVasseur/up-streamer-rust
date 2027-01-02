@@ -8,11 +8,22 @@ version = "0.1.0"
 source = "git+https://github.com/PLeVasseur/up-rust?rev=bb83306bd2089fb8ff48e148bd70430c6261e800#bb83306bd2089fb8ff48e148bd70430c6261e800"
 
 [[package]]
+name = "up-rust"
+version = "0.1.0"
+source = "git+https://github.com/PLeVasseur/up-rust?rev=bb83306bd2089fb8ff48e148bd70430c6261e800#bb83306bd2089fb8ff48e148bd70430c6261e800"
+dependencies = [
+ "up-core",
+ "zeroize",
+]
+
+[[package]]
 name = "up-streamer"
 version = "0.1.0"
 dependencies = [
  "up-core",
+ "up-rust",
  "up-streamer-core",
+ "up-transport-inmemory",
 ]
 
 [[package]]
@@ -21,3 +32,18 @@ version = "0.1.0"
 dependencies = [
  "up-core",
 ]
+
+[[package]]
+name = "up-transport-inmemory"
+version = "0.1.0"
+source = "git+https://github.com/PLeVasseur/up-rust?rev=bb83306bd2089fb8ff48e148bd70430c6261e800#bb83306bd2089fb8ff48e148bd70430c6261e800"
+dependencies = [
+ "up-core",
+ "up-rust",
+]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"

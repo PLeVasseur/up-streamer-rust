@@ -20,12 +20,19 @@ panic = "abort"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 dead_code = "deny"
+missing_docs = "deny"
 unreachable_pub = "deny"
 missing_debug_implementations = "deny"
 unused_must_use = "deny"
 
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+invalid_rust_codeblocks = "deny"
+
 [workspace.lints.clippy]
 ignore_without_reason = "deny"
+await_holding_lock = "deny"
 cast_possible_truncation = "deny"
 cast_sign_loss = "deny"
 cast_possible_wrap = "deny"
