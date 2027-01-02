@@ -55,18 +55,29 @@ codec (`protobuf`, `xcdrv2`, `native`), or async runtime dependencies.
   - SHM transmit reservations are aborted on unwind before `Tx::commit` and
     consumed immediately before `Tx::commit` or `Tx::abort` so a consumed token
     is never aborted twice or retried after an unwinding commit.
-  - In-flight `SendFuture` instances inside `ForwardOneFuture` are polled
-    strictly in place without moving them onto `poll()`'s stack, so a panic
-    during `SendFuture::poll` defers inner teardown until `ForwardOneFuture`
-    itself is dropped (avoiding a nested destructor panic inside `poll()`'s
-    unwind when the caller catches `poll()` and repairs state before dropping
-    the future). Terminal `Poll::Ready` outcomes settle the kernel ordinal
-    before dropping `SendFuture` outside unwind.
-  - Admitted kernel ordinals unwind-settle once without re-invoking a
-    potentially panicking `WallClock`, treating any in-flight send, poll,
-    cancellation, or commit unwind conservatively as uncertain
-    (`ForwardReport::AckLost`, zero retry) and any pre-exposure unwind via
-    `RefusalCode::CANCELLED`, restoring slot capacity for subsequent frames.
+  - In-flight `SendFuture` instances inside both `ForwardOneFuture`
+    (`forward_one`) and the persistent-state future returned by
+    `ShmToClassicDriver::drain` are held in persistent future storage and polled
+    strictly in place without moving them onto `poll()`'s stack or awaiting a
+    local child future. When a caller retains ownership of `ForwardOneFuture` or
+    the `drain` future and catches only a borrowed `poll()`, a panic during
+    `SendFuture::poll` defers inner teardown until the caller drops the future
+    outside unwind (avoiding a nested destructor panic during `poll()`'s unwind
+    after the caller repairs state; an external executor that independently
+    destroys a task/future during unwind still runs teardown during that
+    unwind). Once `SendFuture::poll` returns a terminal `Poll::Ready` outcome
+    (after `up-rust`'s `SendFuture::poll` clears its inner box), the driver
+    settles the kernel ordinal before dropping the outer `SendFuture` wrapper
+    outside unwind.
+  - Admitted kernel ordinals unwind-settle once, skipping `WallClock` both after
+    a poll-side panic and during an active caller unwind
+    (`std::thread::panicking()`), while preserving ordinary non-panicking
+    cancellation resampling. On cancellation/drop, any in-flight `SendFuture` is
+    cancelled once via `SendFuture::cancel`, retaining its final `Exposure`
+    witness on non-poll-panic drops, treating uncertain or poll/send/cancel/
+    commit unwinds conservatively as `ForwardReport::AckLost` (zero retry) and
+    pre-exposure unwinds via `RefusalCode::CANCELLED`, restoring slot capacity
+    for subsequent frames.
 
 ## Verification
 

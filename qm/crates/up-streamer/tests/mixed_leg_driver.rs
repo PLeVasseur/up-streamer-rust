@@ -4432,6 +4432,8 @@ fn shm_to_classic_unwind_custody_recovers_leases_and_slots() {
             expected_clock_reads: 2,
             expected_send_calls: 1,
         },
+        // Ordinary non-panicking cancellation resamples WallClock on read 3;
+        // `DropSettleGuard` catches that drop-time clock panic and settles with `wall = None`.
         ShmCase {
             name: "cancel_clock",
             rx_panic: RxPanicPoint::None,
@@ -5708,5 +5710,1156 @@ fn shm_to_classic_poll_panic_defers_inner_drop_until_future_drop() {
         let real = block_on(classic.receive(&src, None)).expect("UUID 86 delivered");
         assert_eq!(real.attributes().id(), uuid_at(CREATED_MS, 86));
         assert_single_slot_engine_clean(&engine, "unrepaired_drop_panic_recovery_followup");
+    }
+}
+
+#[test]
+fn shm_to_classic_drain_borrowed_poll_unwind_and_cancellation() {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    enum DrainSendBehavior {
+        PanicImmediate,
+        PendingThenPanic,
+        RetryNotExposedThenPanic,
+        ForwardFirstThenPanicSecond,
+    }
+
+    struct DrainQueueState {
+        pending: std::sync::Mutex<bool>,
+        sends: AtomicUsize,
+        panic_op_drops: AtomicUsize,
+        drop_saw_panicking: AtomicBool,
+        drop_saw_poisoned: AtomicBool,
+        behavior: DrainSendBehavior,
+    }
+
+    struct DrainSendOp {
+        state: Arc<DrainQueueState>,
+        yielded_once: bool,
+    }
+
+    impl Future for DrainSendOp {
+        type Output = Result<(), CommitError>;
+
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.state.behavior == DrainSendBehavior::PendingThenPanic && !self.yielded_once {
+                self.yielded_once = true;
+                return Poll::Pending;
+            }
+            let mut pending = self.state.pending.lock().unwrap();
+            *pending = true;
+            panic!("injected drain transport poll failure with queue locked")
+        }
+    }
+
+    impl Drop for DrainSendOp {
+        fn drop(&mut self) {
+            self.state.panic_op_drops.fetch_add(1, Ordering::SeqCst);
+            self.state
+                .drop_saw_panicking
+                .store(std::thread::panicking(), Ordering::SeqCst);
+            self.state
+                .drop_saw_poisoned
+                .store(self.state.pending.is_poisoned(), Ordering::SeqCst);
+            *self.state.pending.lock().unwrap() = false;
+        }
+    }
+
+    struct DrainQueueTransport {
+        inner: Arc<InMemoryTransport>,
+        state: Arc<DrainQueueState>,
+    }
+
+    impl DrainQueueTransport {
+        fn new(inner: Arc<InMemoryTransport>, behavior: DrainSendBehavior) -> Self {
+            Self {
+                inner,
+                state: Arc::new(DrainQueueState {
+                    pending: std::sync::Mutex::new(false),
+                    sends: AtomicUsize::new(0),
+                    panic_op_drops: AtomicUsize::new(0),
+                    drop_saw_panicking: AtomicBool::new(true),
+                    drop_saw_poisoned: AtomicBool::new(true),
+                    behavior,
+                }),
+            }
+        }
+
+        fn make_send(&self, message: UMessage) -> SendFuture<'_> {
+            let call = self.state.sends.fetch_add(1, Ordering::SeqCst);
+            match self.state.behavior {
+                DrainSendBehavior::PanicImmediate | DrainSendBehavior::PendingThenPanic => {
+                    SendFuture::not_exposed(Box::pin(DrainSendOp {
+                        state: Arc::clone(&self.state),
+                        yielded_once: false,
+                    }))
+                }
+                DrainSendBehavior::RetryNotExposedThenPanic => {
+                    if call == 0 {
+                        SendFuture::from_ready(Err(CommitError::not_exposed(UStatus::fail(
+                            UCode::Unavailable,
+                            "retryable pre-exposure failure",
+                        ))))
+                    } else {
+                        SendFuture::not_exposed(Box::pin(DrainSendOp {
+                            state: Arc::clone(&self.state),
+                            yielded_once: false,
+                        }))
+                    }
+                }
+                DrainSendBehavior::ForwardFirstThenPanicSecond => {
+                    if call == 0 {
+                        UTransport::send(self.inner.as_ref(), message)
+                    } else {
+                        SendFuture::not_exposed(Box::pin(DrainSendOp {
+                            state: Arc::clone(&self.state),
+                            yielded_once: false,
+                        }))
+                    }
+                }
+            }
+        }
+    }
+
+    impl TransportIdentity for DrainQueueTransport {
+        fn transport_id(&self) -> TransportId {
+            self.inner.transport_id()
+        }
+    }
+
+    impl UTransport for DrainQueueTransport {
+        fn send(&self, message: UMessage) -> SendFuture<'_> {
+            self.make_send(message)
+        }
+
+        fn send_owned(self: Arc<Self>, message: UMessage) -> SendFuture<'static> {
+            let call = self.state.sends.fetch_add(1, Ordering::SeqCst);
+            if self.state.behavior == DrainSendBehavior::ForwardFirstThenPanicSecond && call == 0 {
+                UTransport::send_owned(Arc::clone(&self.inner), message)
+            } else {
+                SendFuture::not_exposed(Box::pin(DrainSendOp {
+                    state: Arc::clone(&self.state),
+                    yielded_once: false,
+                }))
+            }
+        }
+
+        fn register_listener<'a>(
+            &'a self,
+            s: &'a UUri,
+            d: Option<&'a UUri>,
+            l: Arc<dyn UListener>,
+        ) -> BoxFuture<'a, Result<ListenerGuard, UStatus>> {
+            UTransport::register_listener(self.inner.as_ref(), s, d, l)
+        }
+    }
+
+    fn assert_send_future<F: Future + Send>(f: F) -> F {
+        f
+    }
+
+    struct NotSendRx {
+        inner: Bus,
+        _not_send: PhantomData<Rc<()>>,
+    }
+
+    impl Rx for NotSendRx {
+        fn prepare_rx(
+            &mut self,
+            spec: RouteSpec<'_>,
+            setup: RouteSetup,
+        ) -> Result<RouteHandle, UStatusCode> {
+            self.inner.prepare_rx(spec, setup)
+        }
+
+        fn retire_rx(&mut self, handle: RouteHandle) -> Result<(), UStatusCode> {
+            self.inner.retire_rx(handle)
+        }
+
+        fn drain_profile(&self, handle: RouteHandle) -> Result<DrainProfile, UStatusCode> {
+            self.inner.drain_profile(handle)
+        }
+
+        fn drain_mark(&self) -> DrainMark {
+            self.inner.drain_mark()
+        }
+
+        fn poll(
+            &mut self,
+            handle: RouteHandle,
+            mark: DrainMark,
+        ) -> Result<Option<RxLease>, UStatusCode> {
+            self.inner.poll(handle, mark)
+        }
+
+        fn meta(&self, lease: &RxLease) -> Result<FrameMetaRef<'_>, UStatusCode> {
+            self.inner.meta(lease)
+        }
+
+        fn metadata_bytes(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+            self.inner.metadata_bytes(lease)
+        }
+
+        fn lease_evidence(&self, lease: &RxLease) -> Result<LeaseEvidence, UStatusCode> {
+            self.inner.lease_evidence(lease)
+        }
+
+        fn payload(&self, lease: &RxLease) -> Result<Option<&[u8]>, UStatusCode> {
+            self.inner.payload(lease)
+        }
+
+        fn copy_payload_into(
+            &self,
+            lease: &RxLease,
+            dst: &mut [u8],
+        ) -> Result<Option<usize>, UStatusCode> {
+            self.inner.copy_payload_into(lease, dst)
+        }
+
+        fn release(&mut self, lease: RxLease) -> Result<ReleaseOutcome, LeaseError<RxLease>> {
+            self.inner.release(lease)
+        }
+    }
+
+    let codec = MockAttributesCodec::default();
+
+    // 1. Initial poll panic in `drain` with poisoned mutex:
+    //    caller catches ONLY `poll()`, repairs poison, drops once outside unwind,
+    //    slots clean, next UUID delivers with zero retry/double release.
+    {
+        let src = topic(0x611);
+        let mut engine = single_slot_engine(&src);
+        let (mut bus, b) = enqueue_single_shm_frame(&src, 611, 911);
+        let mark = bus.drain_mark();
+        let classic = in_memory_at(WALL_MS);
+        let transport =
+            DrainQueueTransport::new(Arc::clone(&classic), DrainSendBehavior::PanicImmediate);
+        let state = Arc::clone(&transport.state);
+        {
+            let mut driver = engine.shm_to_classic(&transport, &codec);
+            let mut fut = Box::pin(driver.drain(&mut bus, &b, mark, 1, Some(&FIXED_WALL)));
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            assert!(caught.is_err(), "drain poll must propagate injected panic");
+            assert_eq!(
+                state.panic_op_drops.load(Ordering::SeqCst),
+                0,
+                "drain must not drop in-flight SendFuture during poll() unwind"
+            );
+
+            for _ in 0..2 {
+                assert_eq!(
+                    fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                    Poll::Ready(Err(ShmToClassicDrainError {
+                        summary: ShmToClassicDrainSummary::default(),
+                        error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                    }))
+                );
+            }
+            assert_eq!(state.sends.load(Ordering::SeqCst), 1);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            let mut entry = state.pending.lock().unwrap_err().into_inner();
+            assert!(*entry);
+            *entry = false;
+            state.pending.clear_poison();
+            drop(entry);
+
+            drop(fut);
+        }
+
+        assert_eq!(state.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 1);
+        assert!(!state.drop_saw_panicking.load(Ordering::SeqCst));
+        assert!(!state.drop_saw_poisoned.load(Ordering::SeqCst));
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert!(bus.verify_free_slots_wiped());
+        assert_single_slot_engine_clean(&engine, "drain_initial_poll_panic");
+
+        let (mut fresh, b2) = enqueue_single_shm_frame(&src, 612, 912);
+        let m2 = fresh.drain_mark();
+        let next = block_on(engine.shm_to_classic(classic.as_ref(), &codec).forward_one(
+            &mut fresh,
+            &b2,
+            m2,
+            Some(&FIXED_WALL),
+        ))
+        .expect("follow-up succeeds");
+        assert!(matches!(
+            next,
+            ShmToClassicStep::Forwarded { attempts: 1, .. }
+        ));
+        let delivered = block_on(classic.receive(&src, None)).expect("next UUID delivered");
+        assert_eq!(delivered.attributes().id(), uuid_at(CREATED_MS, 912));
+        assert!(block_on(classic.receive(&src, None)).is_err());
+        assert_single_slot_engine_clean(&engine, "drain_initial_poll_panic_next");
+    }
+
+    // 1b. Auto-trait preservation (`Send` when `I: Send, E: Sync, C: Sync`),
+    //     `!Send` Rx support, and lazy `validate_binding` even when `max_frames == 0`.
+    {
+        let src = topic(0x610);
+        let mut engine = single_slot_engine(&src);
+        let classic = in_memory_at(WALL_MS);
+        let (mut bus, binding) = enqueue_single_shm_frame(&src, 610, 901);
+        let mark = bus.drain_mark();
+
+        // Unknown route with `max_frames == 0` fails lazily on first poll and never polls ingress.
+        let invalid_binding = ShmToClassicBinding {
+            route_id: 999,
+            ..binding
+        };
+        {
+            let mut driver = engine.shm_to_classic(classic.as_ref(), &codec);
+            let fut = assert_send_future(driver.drain(
+                &mut bus,
+                &invalid_binding,
+                mark,
+                0,
+                Some(&FIXED_WALL),
+            ));
+            let err = block_on(fut).expect_err("max_frames=0 must still validate binding lazily");
+            assert_eq!(
+                err,
+                ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary::default(),
+                    error: ShmToClassicError::Step(ShmToClassicFault::Kernel(
+                        RouteError::UnknownRoute
+                    )),
+                }
+            );
+        }
+
+        // Valid binding with `max_frames == 0` returns Ok(default) and leaves frame queued.
+        {
+            let mut driver = engine.shm_to_classic(classic.as_ref(), &codec);
+            let mut fut = Box::pin(assert_send_future(driver.drain(
+                &mut bus,
+                &binding,
+                mark,
+                0,
+                Some(&FIXED_WALL),
+            )));
+            assert_eq!(
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Ok(ShmToClassicDrainSummary::default()))
+            );
+            assert_eq!(
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary::default(),
+                    error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                }))
+            );
+        }
+
+        // `!Send` Rx still drains the queued frame cleanly.
+        let mut local_rx = NotSendRx {
+            inner: bus,
+            _not_send: PhantomData,
+        };
+        let summary = block_on(engine.shm_to_classic(classic.as_ref(), &codec).drain(
+            &mut local_rx,
+            &binding,
+            mark,
+            1,
+            Some(&FIXED_WALL),
+        ))
+        .expect("!Send Rx drains cleanly");
+        assert_eq!(summary.forwarded, 1);
+        assert_eq!(
+            block_on(classic.receive(&src, None))
+                .expect("delivered")
+                .attributes()
+                .id(),
+            uuid_at(CREATED_MS, 901)
+        );
+        assert_eq!(local_rx.inner.free_slots(), SLOTS);
+        assert_single_slot_engine_clean(&engine, "drain_lazy_and_not_send");
+    }
+
+    // 2. Resumed poll panic after `Pending` in `drain`.
+    {
+        let src = topic(0x612);
+        let mut engine = single_slot_engine(&src);
+        let (mut bus, b) = enqueue_single_shm_frame(&src, 613, 921);
+        let mark = bus.drain_mark();
+        let classic = in_memory_at(WALL_MS);
+        let transport =
+            DrainQueueTransport::new(Arc::clone(&classic), DrainSendBehavior::PendingThenPanic);
+        let state = Arc::clone(&transport.state);
+        {
+            let mut driver = engine.shm_to_classic(&transport, &codec);
+            let mut fut = Box::pin(driver.drain(&mut bus, &b, mark, 1, Some(&FIXED_WALL)));
+            assert!(
+                fut.as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending(),
+                "first poll must return Pending"
+            );
+            assert_eq!(state.sends.load(Ordering::SeqCst), 1);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            assert!(caught.is_err(), "resumed poll must propagate panic");
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary::default(),
+                    error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                }))
+            );
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            let mut entry = state.pending.lock().unwrap_err().into_inner();
+            assert!(*entry);
+            *entry = false;
+            state.pending.clear_poison();
+            drop(entry);
+
+            drop(fut);
+        }
+
+        assert_eq!(state.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 1);
+        assert!(!state.drop_saw_panicking.load(Ordering::SeqCst));
+        assert!(!state.drop_saw_poisoned.load(Ordering::SeqCst));
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert_single_slot_engine_clean(&engine, "drain_resumed_poll_panic");
+
+        let (mut fresh, b2) = enqueue_single_shm_frame(&src, 614, 922);
+        let m2 = fresh.drain_mark();
+        let summary = block_on(engine.shm_to_classic(classic.as_ref(), &codec).drain(
+            &mut fresh,
+            &b2,
+            m2,
+            1,
+            Some(&FIXED_WALL),
+        ))
+        .expect("follow-up drain succeeds");
+        assert_eq!(summary.forwarded, 1);
+        assert_eq!(
+            block_on(classic.receive(&src, None))
+                .expect("delivered")
+                .attributes()
+                .id(),
+            uuid_at(CREATED_MS, 922)
+        );
+        assert_single_slot_engine_clean(&engine, "drain_resumed_poll_panic_next");
+    }
+
+    // 3. Retry poll panic after retryable `NotExposed` failure in `drain`:
+    //    attempt 1 fails NotExposed(Unavailable) and is retained; attempt 2 panics
+    //    on poll holding poisoned mutex -> deferred drop outside unwind, AckLost,
+    //    zero attempt 3, retention cleared, next UUID delivers.
+    {
+        let src = topic(0x613);
+        let mut desc = make_shm_to_classic_descriptor(src.clone(), LoanAccess::Held, 64, 2);
+        desc.retry.transient = desc
+            .retry
+            .transient
+            .including(UCode::Cancelled)
+            .including(UCode::Unknown);
+        desc.retry.eligible = desc
+            .retry
+            .eligible
+            .including(UCode::Cancelled)
+            .including(UCode::Unknown);
+        let mut kernel = make_kernel(desc);
+        let mut bus = Bus::new(TransportOrigin(615));
+        let in_h = setup_bus_route(&mut bus, &src, AdmissionPath::DirectTrustedSealed, 64);
+
+        let id1 = uuid_at(CREATED_MS, 931);
+        let attrs1 = UAttributesRef::publish(id1, TopicAddress::new(&src).expect("topic"))
+            .expect("valid id")
+            .with_encoding(EncodingId(1));
+        let meta1 = FrameMetaRef::for_len(&attrs1, Some(7), WIRE_FMT).expect("meta");
+        let tx1 = bus.reserve(in_h, &meta1, None).expect("reserve");
+        bus.slot_mut(&tx1)
+            .expect("slot")
+            .copy_from_slice(b"payload");
+        bus.commit(tx1, Some(7)).expect("commit");
+        let binding = ShmToClassicBinding {
+            route_id: ROUTE_ID,
+            ingress: in_h,
+            metadata: MetadataEvidence::reused(
+                0,
+                CoverageChange::Unchanged,
+                ProtectionClaim::Unclaimed,
+            ),
+            native_representation: None,
+            require_raw_metadata: false,
+        };
+
+        let classic = in_memory_at(WALL_MS);
+        let transport = DrainQueueTransport::new(
+            Arc::clone(&classic),
+            DrainSendBehavior::RetryNotExposedThenPanic,
+        );
+        let state = Arc::clone(&transport.state);
+        let mark1 = bus.drain_mark();
+        {
+            let mut driver = ShmToClassicDriver::new(&mut kernel, &transport, &codec);
+            let mut fut = Box::pin(driver.drain(&mut bus, &binding, mark1, 2, None));
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            assert!(caught.is_err(), "retry attempt poll panic must propagate");
+            assert_eq!(state.sends.load(Ordering::SeqCst), 2);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            assert_eq!(
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary::default(),
+                    error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                }))
+            );
+            assert_eq!(state.sends.load(Ordering::SeqCst), 2);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            let mut entry = state.pending.lock().unwrap_err().into_inner();
+            assert!(*entry);
+            *entry = false;
+            state.pending.clear_poison();
+            drop(entry);
+
+            drop(fut);
+        }
+
+        assert_eq!(state.sends.load(Ordering::SeqCst), 2);
+        assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 1);
+        assert!(!state.drop_saw_panicking.load(Ordering::SeqCst));
+        assert!(!state.drop_saw_poisoned.load(Ordering::SeqCst));
+        assert_eq!(kernel.retained(ROUTE_ID), Ok(0));
+        assert_eq!(
+            kernel
+                .losses(ROUTE_ID)
+                .expect("losses")
+                .count(ForwardError::Failed {
+                    status: RefusalCode::UNKNOWN,
+                }),
+            1,
+            "retry poll panic must settle as AckLost (UNKNOWN) with zero retry"
+        );
+        assert_bus_and_kernel_clean(&bus, &kernel);
+
+        let id2 = uuid_at(CREATED_MS, 932);
+        let attrs2 = UAttributesRef::publish(id2, TopicAddress::new(&src).expect("topic"))
+            .expect("valid id")
+            .with_encoding(EncodingId(1));
+        let meta2 = FrameMetaRef::for_len(&attrs2, Some(7), WIRE_FMT).expect("meta");
+        let tx2 = bus.reserve(in_h, &meta2, None).expect("reserve");
+        bus.slot_mut(&tx2)
+            .expect("slot")
+            .copy_from_slice(b"payload");
+        bus.commit(tx2, Some(7)).expect("commit");
+        let mark2 = bus.drain_mark();
+        let summary = block_on(
+            ShmToClassicDriver::new(&mut kernel, classic.as_ref(), &codec)
+                .drain(&mut bus, &binding, mark2, 1, None),
+        )
+        .expect("follow-up drain succeeds");
+        assert_eq!(summary.forwarded, 1);
+        assert_eq!(
+            block_on(classic.receive(&src, None))
+                .expect("delivered")
+                .attributes()
+                .id(),
+            uuid_at(CREATED_MS, 932)
+        );
+        assert_bus_and_kernel_clean(&bus, &kernel);
+    }
+
+    // 4. Multi-frame `drain` (`max_frames = 3`): frame 1 forwards cleanly,
+    //    frame 2 panics on poll with poisoned mutex -> repoll preserves partial
+    //    `summary` (`forwarded: 1`), caller repairs poison, drops once outside
+    //    unwind, frame 3 delivers cleanly.
+    {
+        let src = topic(0x614);
+        let mut engine = single_slot_engine(&src);
+        let (mut bus, binding) = enqueue_single_shm_frame(&src, 616, 941);
+        let attrs2 = UAttributes::publish(uuid_at(CREATED_MS, 942), src.clone())
+            .expect("publish")
+            .with_ttl(50)
+            .with_encoding(EncodingId(1));
+        let mut raw2 = Vec::new();
+        codec.encode(&attrs2, &mut raw2).expect("encode");
+        enqueue_shm(
+            &mut bus,
+            binding.ingress,
+            ShmFrame {
+                source: &src,
+                id: uuid_at(CREATED_MS, 942),
+                ttl_ms: 50,
+                payload: Some(b"frame-2"),
+                encoded_meta: Some(&raw2),
+            },
+        );
+        let mark = bus.drain_mark();
+        let classic = in_memory_at(WALL_MS);
+        let transport = DrainQueueTransport::new(
+            Arc::clone(&classic),
+            DrainSendBehavior::ForwardFirstThenPanicSecond,
+        );
+        let state = Arc::clone(&transport.state);
+        {
+            let mut driver = engine.shm_to_classic(&transport, &codec);
+            let mut fut = Box::pin(driver.drain(&mut bus, &binding, mark, 3, Some(&FIXED_WALL)));
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            assert!(caught.is_err(), "frame 2 poll panic must propagate");
+            assert_eq!(state.sends.load(Ordering::SeqCst), 2);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            // Repoll returns UnexpectedKernelState while preserving partial summary (1 forwarded).
+            let repoll = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert_eq!(
+                repoll,
+                Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary {
+                        processed: 1,
+                        forwarded: 1,
+                        uncertain_sends: 0,
+                        metadata_rejected: 0,
+                        deferred_lost: 0,
+                        not_forwarded: 0,
+                    },
+                    error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                }))
+            );
+            assert_eq!(state.sends.load(Ordering::SeqCst), 2);
+            assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 0);
+
+            let mut entry = state.pending.lock().unwrap_err().into_inner();
+            assert!(*entry);
+            *entry = false;
+            state.pending.clear_poison();
+            drop(entry);
+
+            drop(fut);
+        }
+
+        assert_eq!(state.panic_op_drops.load(Ordering::SeqCst), 1);
+        assert!(!state.drop_saw_panicking.load(Ordering::SeqCst));
+        assert!(!state.drop_saw_poisoned.load(Ordering::SeqCst));
+        assert_eq!(bus.free_slots(), SLOTS);
+        assert_single_slot_engine_clean(&engine, "drain_multiframe_frame2_panic");
+
+        let delivered1 = block_on(classic.receive(&src, None)).expect("frame 1 delivered");
+        assert_eq!(delivered1.attributes().id(), uuid_at(CREATED_MS, 941));
+        assert!(block_on(classic.receive(&src, None)).is_err());
+
+        let (mut fresh, b3) = enqueue_single_shm_frame(&src, 617, 943);
+        let m3 = fresh.drain_mark();
+        let summary = block_on(engine.shm_to_classic(classic.as_ref(), &codec).drain(
+            &mut fresh,
+            &b3,
+            m3,
+            1,
+            Some(&FIXED_WALL),
+        ))
+        .expect("frame 3 delivers cleanly");
+        assert_eq!(summary.forwarded, 1);
+        let delivered3 = block_on(classic.receive(&src, None)).expect("frame 3 delivered");
+        assert_eq!(delivered3.attributes().id(), uuid_at(CREATED_MS, 943));
+        assert_single_slot_engine_clean(&engine, "drain_multiframe_frame3_next");
+    }
+
+    // 5. Panic inside `prepare_forward_one` (`Rx::metadata_bytes`) on frame 1 latches
+    //    `DrainFuture` terminal without re-invoking ingress/clock/codec on repoll.
+    {
+        let src = topic(0x615);
+        let mut engine = single_slot_engine(&src);
+        let (bus1, bind1) = enqueue_single_shm_frame(&src, 618, 951);
+        let mut rx1 = UnwindFaultRx::new(bus1, RxPanicPoint::MetadataBytes, false);
+        let mark1 = rx1.drain_mark();
+        let clock = PanicOnReadClock::new(0);
+        let classic = in_memory_at(WALL_MS);
+        {
+            let mut driver = engine.shm_to_classic(classic.as_ref(), &codec);
+            let mut fut = Box::pin(driver.drain(&mut rx1, &bind1, mark1, 2, Some(&clock)));
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            assert!(caught.is_err());
+            assert_eq!(clock.reads(), 1);
+            assert_eq!(
+                fut.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: ShmToClassicDrainSummary::default(),
+                    error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                }))
+            );
+            assert_eq!(clock.reads(), 1);
+            drop(fut);
+        }
+        assert_eq!(rx1.release_calls, 1);
+        assert_eq!(rx1.inner.free_slots(), SLOTS);
+        assert_single_slot_engine_clean(&engine, "drain_prepare_panic");
+    }
+}
+
+#[test]
+fn shm_to_classic_drop_skips_wall_clock_during_caller_unwind() {
+    struct SharedLockClock {
+        sample: std::sync::Mutex<u64>,
+        reads: AtomicUsize,
+        saw_panicking_read: AtomicBool,
+    }
+
+    impl SharedLockClock {
+        fn new(ms: u64) -> Self {
+            Self {
+                sample: std::sync::Mutex::new(ms),
+                reads: AtomicUsize::new(0),
+                saw_panicking_read: AtomicBool::new(false),
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    impl WallClock for SharedLockClock {
+        fn now_ms(&self) -> Option<u64> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if std::thread::panicking() {
+                self.saw_panicking_read.store(true, Ordering::SeqCst);
+            }
+            Some(*self.sample.lock().unwrap())
+        }
+    }
+
+    struct PendingWitnessOp {
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Future for PendingWitnessOp {
+        type Output = Result<(), CommitError>;
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingWitnessOp {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct PendingWitnessTransport {
+        inner: Arc<InMemoryTransport>,
+        uncertain: bool,
+        sends: AtomicUsize,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl PendingWitnessTransport {
+        fn new(inner: Arc<InMemoryTransport>, uncertain: bool) -> Self {
+            Self {
+                inner,
+                uncertain,
+                sends: AtomicUsize::new(0),
+                drops: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn make_send(&self, message: UMessage) -> SendFuture<'static> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            let exposed = Arc::new(AtomicBool::new(false));
+            if self.uncertain {
+                let _ = block_on(UTransport::send(self.inner.as_ref(), message));
+                exposed.store(true, Ordering::Release);
+            }
+            SendFuture::new(
+                Box::pin(PendingWitnessOp {
+                    drops: Arc::clone(&self.drops),
+                }),
+                exposed,
+            )
+        }
+    }
+
+    impl TransportIdentity for PendingWitnessTransport {
+        fn transport_id(&self) -> TransportId {
+            self.inner.transport_id()
+        }
+    }
+
+    impl UTransport for PendingWitnessTransport {
+        fn send(&self, message: UMessage) -> SendFuture<'_> {
+            self.make_send(message)
+        }
+
+        fn send_owned(self: Arc<Self>, message: UMessage) -> SendFuture<'static> {
+            self.make_send(message)
+        }
+
+        fn register_listener<'a>(
+            &'a self,
+            s: &'a UUri,
+            d: Option<&'a UUri>,
+            l: Arc<dyn UListener>,
+        ) -> BoxFuture<'a, Result<ListenerGuard, UStatus>> {
+            UTransport::register_listener(self.inner.as_ref(), s, d, l)
+        }
+    }
+
+    let codec = MockAttributesCodec::default();
+
+    // Part A: Caller unwind while `ForwardOneFuture` or `drain` is `Pending`.
+    // Exercises ALL 16 combinations of:
+    //   use_drain in [false, true]
+    //   shared_clock_lock in [false, true]
+    //   uncertain_handoff in [false (NotExposed), true (Uncertain)]
+    //   with_ttl in [false (exact CANCELLED/UNKNOWN witness check on retry route), true (TTL frame)]
+    let mut case_idx: usize = 0;
+    for use_drain in [false, true] {
+        for shared_clock_lock in [false, true] {
+            for uncertain_handoff in [false, true] {
+                for with_ttl in [false, true] {
+                    case_idx = case_idx.saturating_add(1);
+                    let svc = u16::try_from(case_idx)
+                        .expect("small idx")
+                        .saturating_add(0x630);
+                    let src = topic(svc);
+                    let label = format!(
+                        "drain={use_drain} shared={shared_clock_lock} uncertain={uncertain_handoff} ttl={with_ttl}"
+                    );
+
+                    // Configure a retry-enabled route with BOTH `Cancelled` and `Unknown`
+                    // retryable so we also verify zero retries and zero retention leaks.
+                    let mut desc =
+                        make_shm_to_classic_descriptor(src.clone(), LoanAccess::Held, 64, 2);
+                    desc.retry.transient = desc
+                        .retry
+                        .transient
+                        .including(UCode::Cancelled)
+                        .including(UCode::Unknown);
+                    desc.retry.eligible = desc
+                        .retry
+                        .eligible
+                        .including(UCode::Cancelled)
+                        .including(UCode::Unknown);
+                    let mut kernel = make_kernel(desc);
+
+                    let origin1 = u32::try_from(case_idx)
+                        .expect("small idx")
+                        .saturating_mul(2)
+                        .saturating_add(700);
+                    let seq1 = u64::try_from(case_idx)
+                        .expect("small idx")
+                        .saturating_mul(10)
+                        .saturating_add(1);
+                    let seq2 = seq1.saturating_add(1);
+
+                    let mut bus1 = Bus::new(TransportOrigin(origin1));
+                    let in_h1 =
+                        setup_bus_route(&mut bus1, &src, AdmissionPath::DirectTrustedSealed, 64);
+                    let id1 = uuid_at(CREATED_MS, seq1);
+                    let attrs1_base =
+                        UAttributesRef::publish(id1, TopicAddress::new(&src).expect("topic"))
+                            .expect("valid id")
+                            .with_encoding(EncodingId(1));
+                    let attrs1_ref = if with_ttl {
+                        attrs1_base.with_ttl(50)
+                    } else {
+                        attrs1_base
+                    };
+                    let meta1 =
+                        FrameMetaRef::for_len(&attrs1_ref, Some(7), WIRE_FMT).expect("meta");
+                    let tx1 = bus1.reserve(in_h1, &meta1, None).expect("reserve");
+                    bus1.slot_mut(&tx1)
+                        .expect("slot")
+                        .copy_from_slice(b"payload");
+                    bus1.commit(tx1, Some(7)).expect("commit");
+
+                    let bind1 = ShmToClassicBinding {
+                        route_id: ROUTE_ID,
+                        ingress: in_h1,
+                        metadata: MetadataEvidence::reused(
+                            0,
+                            CoverageChange::Unchanged,
+                            ProtectionClaim::Unclaimed,
+                        ),
+                        native_representation: None,
+                        require_raw_metadata: false,
+                    };
+                    let mark1 = bus1.drain_mark();
+
+                    let classic = in_memory_at(WALL_MS);
+                    let tx = PendingWitnessTransport::new(Arc::clone(&classic), uncertain_handoff);
+                    let clock = SharedLockClock::new(WALL_MS);
+                    let unrelated = std::sync::Mutex::new(WALL_MS);
+                    let update_lock = if shared_clock_lock {
+                        &clock.sample
+                    } else {
+                        &unrelated
+                    };
+
+                    let caught = catch_unwind(AssertUnwindSafe(|| {
+                        let mut driver = ShmToClassicDriver::new(&mut kernel, &tx, &codec);
+                        if use_drain {
+                            let mut fut =
+                                Box::pin(driver.drain(&mut bus1, &bind1, mark1, 2, Some(&clock)));
+                            assert!(
+                                fut.as_mut()
+                                    .poll(&mut Context::from_waker(Waker::noop()))
+                                    .is_pending(),
+                                "{label}: drain must return Pending"
+                            );
+                            assert_eq!(clock.reads(), 2, "{label}: expected 2 reads before unwind");
+                            let _guard = update_lock.lock().unwrap();
+                            panic!("caller failed during clock update");
+                        } else {
+                            let mut fut =
+                                driver.forward_one(&mut bus1, &bind1, mark1, Some(&clock));
+                            assert!(
+                                Pin::new(&mut fut)
+                                    .poll(&mut Context::from_waker(Waker::noop()))
+                                    .is_pending(),
+                                "{label}: forward_one must return Pending"
+                            );
+                            assert_eq!(clock.reads(), 2, "{label}: expected 2 reads before unwind");
+                            let _guard = update_lock.lock().unwrap();
+                            panic!("caller failed during clock update");
+                        }
+                    }));
+
+                    let payload = caught.expect_err("caller panic must be caught without SIGABRT");
+                    let msg = payload.downcast_ref::<&str>().copied().unwrap_or_default();
+                    assert_eq!(msg, "caller failed during clock update", "{label}");
+                    assert_eq!(
+                        clock.reads(),
+                        2,
+                        "{label}: drop during caller unwind must perform ZERO third clock read"
+                    );
+                    assert!(
+                        !clock.saw_panicking_read.load(Ordering::SeqCst),
+                        "{label}: WallClock must never be invoked while thread::panicking()"
+                    );
+                    assert_eq!(tx.sends.load(Ordering::SeqCst), 1, "{label}: zero retries");
+                    assert_eq!(
+                        tx.drops.load(Ordering::SeqCst),
+                        1,
+                        "{label}: send_fut.cancel() must run exactly once"
+                    );
+
+                    if uncertain_handoff {
+                        let delivered1 = block_on(classic.receive(&src, None))
+                            .expect("uncertain handoff frame delivered");
+                        assert_eq!(delivered1.attributes().id(), id1, "{label}");
+                    } else {
+                        assert!(
+                            block_on(classic.receive(&src, None)).is_err(),
+                            "{label}: NotExposed frame must not be delivered"
+                        );
+                    }
+
+                    let losses = kernel.losses(ROUTE_ID).expect("losses");
+                    if with_ttl {
+                        // With `settle_wall = None` on a TTL frame during caller unwind,
+                        // kernel records `ClockUnreadable` (confirming `wall = None` was passed).
+                        assert_eq!(
+                            losses.count(ForwardError::ClockUnreadable),
+                            1,
+                            "{label}: TTL caller-unwind drop with wall=None records ClockUnreadable"
+                        );
+                        assert_eq!(
+                            losses.count(ForwardError::Failed {
+                                status: RefusalCode::UNKNOWN,
+                            }),
+                            0,
+                            "{label}"
+                        );
+                        assert_eq!(losses.count(ForwardError::Expired), 0, "{label}");
+                    } else {
+                        // Non-TTL frame settles via the send-failure loss bucket
+                        // (`CANCELLED` for NotExposed, `AckLost`/`UNKNOWN` for Uncertain)
+                        // with zero `ClockUnreadable` or `Expired` losses.
+                        assert_eq!(
+                            losses.count(ForwardError::Failed {
+                                status: if uncertain_handoff {
+                                    RefusalCode::UNKNOWN
+                                } else {
+                                    RefusalCode::CANCELLED
+                                },
+                            }),
+                            1,
+                            "{label}: non-TTL caller-unwind drop must settle in send-failure bucket"
+                        );
+                        assert_eq!(losses.count(ForwardError::ClockUnreadable), 0, "{label}");
+                        assert_eq!(losses.count(ForwardError::Expired), 0, "{label}");
+                    }
+
+                    assert_eq!(kernel.retained(ROUTE_ID), Ok(0), "{label}: retention clean");
+                    assert_bus_and_kernel_clean(&bus1, &kernel);
+
+                    // Clear poisoned clock mutex and verify next UUID forwards cleanly.
+                    clock.sample.clear_poison();
+                    let (mut bus2, bind2) =
+                        enqueue_single_shm_frame(&src, origin1.saturating_add(1), seq2);
+                    let mark2 = bus2.drain_mark();
+                    if use_drain {
+                        let summary =
+                            block_on(
+                                ShmToClassicDriver::new(&mut kernel, classic.as_ref(), &codec)
+                                    .drain(&mut bus2, &bind2, mark2, 1, Some(&clock)),
+                            )
+                            .expect("follow-up drain succeeds");
+                        assert_eq!(summary.forwarded, 1, "{label}");
+                    } else {
+                        let step = block_on(
+                            ShmToClassicDriver::new(&mut kernel, classic.as_ref(), &codec)
+                                .forward_one(&mut bus2, &bind2, mark2, Some(&clock)),
+                        )
+                        .expect("follow-up forward_one succeeds");
+                        assert!(
+                            matches!(step, ShmToClassicStep::Forwarded { attempts: 1, .. }),
+                            "{label}: {step:?}"
+                        );
+                    }
+                    assert_eq!(
+                        clock.reads(),
+                        4,
+                        "{label}: follow-up frame reads admit + submit (reads 3 and 4)"
+                    );
+                    let delivered2 =
+                        block_on(classic.receive(&src, None)).expect("next UUID delivered");
+                    assert_eq!(
+                        delivered2.attributes().id(),
+                        uuid_at(CREATED_MS, seq2),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        delivered2.try_payload().expect("payload"),
+                        Some(&b"payload"[..])
+                    );
+                    assert!(block_on(classic.receive(&src, None)).is_err());
+                    assert_bus_and_kernel_clean(&bus2, &kernel);
+                }
+            }
+        }
+    }
+
+    // Part B: Ordinary non-panicking cancellation control on BOTH `forward_one`
+    // and `drain`, across BOTH `NotExposed` and `Uncertain`, verifies `WallClock`
+    // IS still resampled on drop (3 reads total).
+    for (idx, (use_drain, uncertain_handoff)) in
+        [(false, false), (false, true), (true, false), (true, true)]
+            .iter()
+            .enumerate()
+    {
+        let svc = u16::try_from(idx).expect("small idx").saturating_add(0x660);
+        let src = topic(svc);
+        let label = format!("ordinary_cancel drain={use_drain} uncertain={uncertain_handoff}");
+        let mut engine = single_slot_engine(&src);
+        let origin = u32::try_from(idx)
+            .expect("small idx")
+            .saturating_mul(2)
+            .saturating_add(760);
+        let seq1 = u64::try_from(idx)
+            .expect("small idx")
+            .saturating_mul(10)
+            .saturating_add(501);
+        let seq2 = seq1.saturating_add(1);
+        let (mut bus1, bind1) = enqueue_single_shm_frame(&src, origin, seq1);
+        let mark1 = bus1.drain_mark();
+        let classic = in_memory_at(WALL_MS);
+        let tx = PendingWitnessTransport::new(Arc::clone(&classic), *uncertain_handoff);
+        let clock = SharedLockClock::new(WALL_MS);
+
+        {
+            let mut driver = engine.shm_to_classic(&tx, &codec);
+            if *use_drain {
+                let mut fut = Box::pin(driver.drain(&mut bus1, &bind1, mark1, 2, Some(&clock)));
+                assert!(
+                    fut.as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+                assert_eq!(clock.reads(), 2, "{label}: reads before drop");
+                drop(fut);
+            } else {
+                let mut fut = driver.forward_one(&mut bus1, &bind1, mark1, Some(&clock));
+                assert!(
+                    Pin::new(&mut fut)
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+                assert_eq!(clock.reads(), 2, "{label}: reads before drop");
+                drop(fut);
+            }
+        }
+
+        assert_eq!(
+            clock.reads(),
+            3,
+            "{label}: ordinary non-panicking cancellation MUST still resample WallClock (read 3)"
+        );
+        assert!(!clock.saw_panicking_read.load(Ordering::SeqCst));
+        assert_eq!(tx.sends.load(Ordering::SeqCst), 1);
+        assert_eq!(tx.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(bus1.free_slots(), SLOTS);
+        assert_single_slot_engine_clean(&engine, &label);
+
+        if *uncertain_handoff {
+            let _ = block_on(classic.receive(&src, None)).expect("uncertain handoff delivered");
+            assert_eq!(
+                engine
+                    .kernel()
+                    .losses(ROUTE_ID)
+                    .expect("losses")
+                    .count(ForwardError::Failed {
+                        status: RefusalCode::UNKNOWN,
+                    }),
+                1,
+                "{label}: Uncertain ordinary cancel records UNKNOWN"
+            );
+        } else {
+            assert_eq!(
+                engine
+                    .kernel()
+                    .losses(ROUTE_ID)
+                    .expect("losses")
+                    .count(ForwardError::Failed {
+                        status: RefusalCode::CANCELLED,
+                    }),
+                1,
+                "{label}: NotExposed ordinary cancel records CANCELLED"
+            );
+        }
+
+        let (mut bus2, bind2) = enqueue_single_shm_frame(&src, origin.saturating_add(1), seq2);
+        let mark2 = bus2.drain_mark();
+        let next = block_on(engine.shm_to_classic(classic.as_ref(), &codec).forward_one(
+            &mut bus2,
+            &bind2,
+            mark2,
+            Some(&clock),
+        ))
+        .expect("follow-up forwards cleanly");
+        assert!(matches!(
+            next,
+            ShmToClassicStep::Forwarded { attempts: 1, .. }
+        ));
+        assert_eq!(
+            block_on(classic.receive(&src, None))
+                .expect("delivered")
+                .attributes()
+                .id(),
+            uuid_at(CREATED_MS, seq2)
+        );
+        assert_single_slot_engine_clean(&engine, &label);
     }
 }

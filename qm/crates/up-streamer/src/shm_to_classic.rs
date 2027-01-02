@@ -26,12 +26,15 @@
 //! [`AttributesCodec`], so it is `Send + Unpin` even when `Rx` is `!Send + !Sync`.
 //! It exclusively borrows `&mut UStreamerKernel` until completion or drop,
 //! making cross-engine settlement and mid-flight kernel replacement impossible
-//! at compile time. Dropping [`ForwardOneFuture`] unpolled, before handoff, or
-//! after handoff cancels any in-flight [`SendFuture`] via
-//! [`SendFuture::cancel`], resamples [`WallClock`], settles
-//! [`Exposure::Uncertain`] via [`ForwardReport::AckLost`] (zero retry) and
-//! [`Exposure::NotExposed`] via [`RefusalCode::CANCELLED`], and releases the
-//! kernel ordinal once so zero slots strand.
+//! at compile time. Dropping [`ForwardOneFuture`] (or the future returned by
+//! [`ShmToClassicDriver::drain`]) unpolled, before handoff, or after handoff
+//! cancels any in-flight [`SendFuture`] via [`SendFuture::cancel`], resamples
+//! [`WallClock`] on ordinary non-panicking cancellation (skipping [`WallClock`]
+//! after a poll-side panic or during an active caller unwind when
+//! [`std::thread::panicking`] is `true`), settles [`Exposure::Uncertain`] via
+//! [`ForwardReport::AckLost`] (zero retry) and [`Exposure::NotExposed`] via
+//! [`RefusalCode::CANCELLED`], and releases the kernel ordinal once so zero
+//! slots strand.
 //!
 //! # Unwind Custody
 //!
@@ -44,24 +47,34 @@
 //!   called twice.
 //! - Immediately after [`UStreamerKernel::ingest`] admits an ordinal, a private
 //!   ordinal guard tracks custody across inspection, payload copy, release,
-//!   codec verification, and future construction until [`ForwardOneFuture`] is
-//!   returned.
-//! - Inside [`ForwardOneFuture::poll`], any in-flight [`SendFuture`] is always
-//!   polled **in place** without moving it onto `poll()`'s stack, so a panic
-//!   inside [`SendFuture::poll`] never runs [`SendFuture`]'s destructor during
-//!   `poll()`'s unwind. Terminal `Poll::Ready` outcomes settle the kernel
-//!   ordinal before dropping [`SendFuture`] outside unwind, while any panic
-//!   across an external call (`WallClock`, [`UTransport::send`],
+//!   codec verification, and future construction until the active frame is
+//!   stored in persistent future state.
+//! - Inside both [`ForwardOneFuture::poll`] and the persistent-state future
+//!   returned by [`ShmToClassicDriver::drain`], any in-flight [`SendFuture`] is
+//!   held in persistent future state and polled strictly **in place** without
+//!   moving it onto `poll()`'s stack or awaiting a local child future. When a
+//!   caller retains ownership of the future and catches only a borrowed
+//!   `poll()`, a panic inside [`SendFuture::poll`] does not run
+//!   [`SendFuture`]'s destructor during `poll()`'s unwind (unlike an external
+//!   executor that independently destroys a task/future during unwind). Once
+//!   [`SendFuture::poll`] returns a terminal `Poll::Ready` outcome, the driver
+//!   settles the kernel ordinal before dropping the outer [`SendFuture`]
+//!   wrapper outside unwind; any panic across an external call (`Rx`,
+//!   `AttributesCodec`, `WallClock`, [`UTransport::send`],
 //!   [`SendFuture::poll`], or retryable [`SendFuture`] teardown) latches
 //!   terminal post-panic state so subsequent repolls return
-//!   [`ShmToClassicFault::UnexpectedKernelState`] without touching
+//!   [`ShmToClassicFault::UnexpectedKernelState`] without touching the inner
 //!   [`SendFuture`] or double-settling.
-//! - Inside [`ForwardOneFuture::drop`], a private local unwind settlement guard
-//!   is armed before [`SendFuture::cancel`] and cancellation [`WallClock`]
+//! - Inside drop settlement for both [`ForwardOneFuture`] and
+//!   [`ShmToClassicDriver::drain`], a private local unwind settlement guard is
+//!   armed before [`SendFuture::cancel`] and cancellation [`WallClock`]
 //!   sampling, settling conservatively (`Exposure::Uncertain` via
 //!   [`ForwardReport::AckLost`] with zero retry; `Exposure::NotExposed` via
-//!   [`RefusalCode::CANCELLED`]) and never re-invoking a potentially panicking
-//!   [`WallClock`] after a poll-side panic.
+//!   [`RefusalCode::CANCELLED`]). Drop settlement skips [`WallClock`] both
+//!   after a poll-side panic and during an active caller unwind
+//!   ([`std::thread::panicking()`]), while still calling [`SendFuture::cancel`]
+//!   once, preserving its returned [`Exposure`] witness on non-poll-panic
+//!   drops, and restoring kernel slot capacity.
 
 use crate::codec::{MetadataRejectReason, decode_exact_roundtrip, status_to_refusal};
 use std::error::Error;
@@ -1397,6 +1410,397 @@ enum ForwardBody<'a> {
     Active(Box<ActiveForward<'a>>),
 }
 
+fn poll_active_forward<
+    'a,
+    E: UTransport + ?Sized,
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const ENC: usize,
+>(
+    kernel: &mut UStreamerKernel<N, S, R, M, ENC>,
+    egress: &'a E,
+    wall_clock: Option<&'a dyn WallClock>,
+    active: &mut ActiveForward<'a>,
+    cx: &mut Context<'_>,
+) -> Poll<Result<ShmToClassicStep, ShmToClassicError>> {
+    loop {
+        if active.settled || active.poll_panicked {
+            return Poll::Ready(Err(ShmToClassicError::Step(
+                ShmToClassicFault::UnexpectedKernelState,
+            )));
+        }
+
+        match &active.phase {
+            ForwardPhase::Terminal => {
+                return Poll::Ready(Err(ShmToClassicError::Step(
+                    ShmToClassicFault::UnexpectedKernelState,
+                )));
+            }
+            ForwardPhase::ReadyToSubmit => {
+                if active.attempts_done >= active.max_attempts {
+                    let cause = ForwardError::Failed {
+                        status: RefusalCode::INTERNAL,
+                    };
+                    let outcome = match discard_and_release_checked(
+                        kernel,
+                        active.route,
+                        active.ordinal,
+                        cause,
+                    ) {
+                        Ok(()) => Ok(ShmToClassicStep::Discarded {
+                            route: active.route,
+                            ordinal: active.ordinal,
+                            attempts: active.attempts_done,
+                            cause,
+                            ingress_release: active.ingress_release,
+                        }),
+                        Err(fault) => Err(ShmToClassicError::Step(fault)),
+                    };
+                    active.settled = true;
+                    active.phase = ForwardPhase::Terminal;
+                    return Poll::Ready(outcome);
+                }
+
+                // Latch `poll_panicked` before any external callback
+                // (`WallClock`, message clone, `UTransport::send`) so an
+                // unwind leaves this frame terminal and settles once in
+                // `drop_active_forward` without re-calling `WallClock`.
+                active.poll_panicked = true;
+                // Resample wall clock at every submit start (after decode and on every retry).
+                let submit_wall = sample_wall(wall_clock);
+                match kernel.start_submit(
+                    active.route,
+                    active.ordinal,
+                    &active.carrier,
+                    submit_wall,
+                ) {
+                    Err(err) => {
+                        active.settled = true;
+                        active.poll_panicked = false;
+                        active.phase = ForwardPhase::Terminal;
+                        return Poll::Ready(Err(ShmToClassicError::Step(
+                            ShmToClassicFault::Kernel(err),
+                        )));
+                    }
+                    Ok(SubmitStart::Discarded { cause }) => {
+                        let outcome = match release_checked(kernel, active.route, active.ordinal) {
+                            Ok(()) => Ok(ShmToClassicStep::Discarded {
+                                route: active.route,
+                                ordinal: active.ordinal,
+                                attempts: active.attempts_done,
+                                cause,
+                                ingress_release: active.ingress_release,
+                            }),
+                            Err(fault) => Err(ShmToClassicError::Step(fault)),
+                        };
+                        active.settled = true;
+                        active.poll_panicked = false;
+                        active.phase = ForwardPhase::Terminal;
+                        return Poll::Ready(outcome);
+                    }
+                    Ok(SubmitStart::Invoked { .. }) => {
+                        active.attempts_done = active.attempts_done.saturating_add(1);
+                        active.kernel_stage = KernelStage::Invoked;
+                        active.exposure = Exposure::NotExposed;
+                    }
+                }
+
+                let msg_to_send = active.message.clone();
+                // Mark exposure uncertain right before calling external
+                // `UTransport::send` so any unwind settles fail-closed via
+                // `AckLost` with zero retry.
+                active.exposure = Exposure::Uncertain;
+                let send_fut = egress.send(msg_to_send);
+                active.phase = ForwardPhase::InFlight {
+                    send_fut,
+                    submit_wall,
+                };
+                active.poll_panicked = false;
+            }
+            ForwardPhase::InFlight { .. } => {
+                // Latch `poll_panicked` and conservative `Exposure::Uncertain`
+                // before polling `send_fut` strictly IN PLACE via `&mut active.phase`.
+                // Because `send_fut` is never moved onto `poll()`'s stack, a panic
+                // inside `send_fut.poll(cx)` does not drop `send_fut` during `poll()`'s
+                // unwind.
+                active.poll_panicked = true;
+                active.exposure = Exposure::Uncertain;
+
+                let (send_res, submit_wall) = {
+                    let ForwardPhase::InFlight {
+                        send_fut,
+                        submit_wall,
+                    } = &mut active.phase
+                    else {
+                        active.poll_panicked = false;
+                        return Poll::Ready(Err(ShmToClassicError::Step(
+                            ShmToClassicFault::UnexpectedKernelState,
+                        )));
+                    };
+                    let submit_wall = *submit_wall;
+                    match Pin::new(send_fut).poll(cx) {
+                        Poll::Pending => {
+                            active.poll_panicked = false;
+                            return Poll::Pending;
+                        }
+                        Poll::Ready(res) => (res, submit_wall),
+                    }
+                };
+
+                match send_res {
+                    Ok(()) => {
+                        // A completed send is final under the submit-start
+                        // eligibility decision. Settle the kernel ordinal
+                        // FIRST (`active.settled = true`), then drop
+                        // `send_fut` outside unwind.
+                        let outcome = match kernel.finish_submit(
+                            active.route,
+                            active.ordinal,
+                            &active.carrier,
+                            ForwardReport::Success,
+                            submit_wall,
+                        ) {
+                            Ok(SubmitFinish::Forwarded) => Ok(ShmToClassicStep::Forwarded {
+                                route: active.route,
+                                ordinal: active.ordinal,
+                                attempts: active.attempts_done,
+                                payload_bytes: active.forwarded_len,
+                                placement: active.placement,
+                                ingress_release: active.ingress_release,
+                            }),
+                            Ok(SubmitFinish::Discarded { cause }) => {
+                                match release_checked(kernel, active.route, active.ordinal) {
+                                    Ok(()) => Ok(ShmToClassicStep::Discarded {
+                                        route: active.route,
+                                        ordinal: active.ordinal,
+                                        attempts: active.attempts_done,
+                                        cause,
+                                        ingress_release: active.ingress_release,
+                                    }),
+                                    Err(fault) => Err(ShmToClassicError::Step(fault)),
+                                }
+                            }
+                            Ok(SubmitFinish::Retained) => {
+                                let cause = ForwardError::Failed {
+                                    status: RefusalCode::INTERNAL,
+                                };
+                                let _ = discard_and_release_checked(
+                                    kernel,
+                                    active.route,
+                                    active.ordinal,
+                                    cause,
+                                );
+                                Err(ShmToClassicError::Step(
+                                    ShmToClassicFault::UnexpectedKernelState,
+                                ))
+                            }
+                            Err(err) => {
+                                Err(ShmToClassicError::Step(ShmToClassicFault::Kernel(err)))
+                            }
+                        };
+                        active.settled = true;
+                        let old_phase =
+                            std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
+                        drop(old_phase);
+                        active.poll_panicked = false;
+                        return Poll::Ready(outcome);
+                    }
+                    Err(commit_err) => {
+                        let (report, is_uncertain) = classify_classic_commit_error(&commit_err);
+                        active.exposure = commit_err.exposure();
+                        // Resample wall clock at every failed disposition
+                        // while `active.poll_panicked` remains `true` and
+                        // `send_fut` stays in place in `active.phase`.
+                        let finish_wall = sample_wall(wall_clock);
+
+                        if is_uncertain {
+                            let outcome = match settle_uncertain_checked(
+                                kernel,
+                                active.route,
+                                active.ordinal,
+                                &active.carrier,
+                                finish_wall,
+                            ) {
+                                Ok(cause) => Ok(ShmToClassicStep::UncertainSend {
+                                    route: active.route,
+                                    ordinal: active.ordinal,
+                                    attempts: active.attempts_done,
+                                    cause,
+                                    ingress_release: active.ingress_release,
+                                }),
+                                Err(fault) => Err(ShmToClassicError::Step(fault)),
+                            };
+                            active.settled = true;
+                            let old_phase =
+                                std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
+                            drop(old_phase);
+                            active.poll_panicked = false;
+                            return Poll::Ready(outcome);
+                        }
+
+                        match kernel.finish_submit(
+                            active.route,
+                            active.ordinal,
+                            &active.carrier,
+                            report,
+                            finish_wall,
+                        ) {
+                            Ok(SubmitFinish::Retained) => {
+                                // Kernel returned the ordinal to parked
+                                // pre-submit state; update custody fields
+                                // before dropping the retryable `send_fut`
+                                // outside unwind while `poll_panicked` stays
+                                // armed.
+                                active.kernel_stage = KernelStage::PreSubmit;
+                                active.exposure = Exposure::NotExposed;
+                                let old_phase = std::mem::replace(
+                                    &mut active.phase,
+                                    ForwardPhase::ReadyToSubmit,
+                                );
+                                drop(old_phase);
+                                active.poll_panicked = false;
+                            }
+                            Ok(SubmitFinish::Discarded { cause }) => {
+                                let outcome =
+                                    match release_checked(kernel, active.route, active.ordinal) {
+                                        Ok(()) => Ok(ShmToClassicStep::Discarded {
+                                            route: active.route,
+                                            ordinal: active.ordinal,
+                                            attempts: active.attempts_done,
+                                            cause,
+                                            ingress_release: active.ingress_release,
+                                        }),
+                                        Err(fault) => Err(ShmToClassicError::Step(fault)),
+                                    };
+                                active.settled = true;
+                                let old_phase =
+                                    std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
+                                drop(old_phase);
+                                active.poll_panicked = false;
+                                return Poll::Ready(outcome);
+                            }
+                            Ok(SubmitFinish::Forwarded) => {
+                                active.settled = true;
+                                let old_phase =
+                                    std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
+                                drop(old_phase);
+                                active.poll_panicked = false;
+                                return Poll::Ready(Err(ShmToClassicError::Step(
+                                    ShmToClassicFault::UnexpectedKernelState,
+                                )));
+                            }
+                            Err(err) => {
+                                active.settled = true;
+                                let old_phase =
+                                    std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
+                                drop(old_phase);
+                                active.poll_panicked = false;
+                                return Poll::Ready(Err(ShmToClassicError::Step(
+                                    ShmToClassicFault::Kernel(err),
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn drop_active_forward<
+    'a,
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const ENC: usize,
+>(
+    kernel: &mut UStreamerKernel<N, S, R, M, ENC>,
+    wall_clock: Option<&dyn WallClock>,
+    active: &mut ActiveForward<'a>,
+) -> Option<Exposure> {
+    if active.settled {
+        return None;
+    }
+
+    match active.kernel_stage {
+        KernelStage::PreSubmit => {
+            active.phase = ForwardPhase::Terminal;
+            let _ = discard_and_release_checked(
+                kernel,
+                active.route,
+                active.ordinal,
+                ForwardError::Failed {
+                    status: RefusalCode::CANCELLED,
+                },
+            );
+            active.settled = true;
+            None
+        }
+        KernelStage::Invoked => {
+            // Arm local unwind settlement guard FIRST (outermost on stack)
+            // with `active.exposure` (conservative `Exposure::Uncertain` if
+            // `send` was invoked; `Exposure::NotExposed` if panic occurred
+            // before `send` or after a `NotExposed` result) and `wall = None`
+            // on unwind so `WallClock` is never re-invoked after a panic.
+            let mut guard = DropSettleGuard::new(
+                kernel,
+                active.route,
+                active.ordinal,
+                &active.carrier,
+                active.exposure,
+            );
+            let mut final_exposure = active.exposure;
+
+            if let ForwardPhase::InFlight { send_fut, .. } =
+                std::mem::replace(&mut active.phase, ForwardPhase::Terminal)
+            {
+                let observed = send_fut.cancel();
+                if !active.poll_panicked {
+                    final_exposure = observed;
+                    guard.set_exposure(observed);
+                }
+            }
+
+            // Skip external `WallClock` reads both after a poll-side panic and
+            // when dropping during an active caller unwind (`panicking()`).
+            let settle_wall = if active.poll_panicked || std::thread::panicking() {
+                None
+            } else {
+                sample_wall(wall_clock)
+            };
+
+            guard.disarm();
+            drop(guard);
+
+            match final_exposure {
+                Exposure::Uncertain => {
+                    let _ = settle_uncertain_checked(
+                        kernel,
+                        active.route,
+                        active.ordinal,
+                        &active.carrier,
+                        settle_wall,
+                    );
+                }
+                Exposure::NotExposed => {
+                    settle_cancelled_pre_exposure(
+                        kernel,
+                        active.route,
+                        active.ordinal,
+                        &active.carrier,
+                        settle_wall,
+                    );
+                }
+            }
+            active.settled = true;
+            Some(final_exposure)
+        }
+    }
+}
+
 /// Borrow-scoped, drop-guarded future returned by
 /// [`ShmToClassicDriver::forward_one`] (`UNPROVED_IN_AENEAS`).
 ///
@@ -1407,15 +1811,20 @@ enum ForwardBody<'a> {
 /// the owning [`UStreamerKernel`] until completion or drop.
 ///
 /// In-flight [`SendFuture`] values are polled strictly in place without moving
-/// them onto `poll()`'s stack, so a panic inside [`SendFuture::poll`] defers
-/// inner teardown until `ForwardOneFuture` itself is dropped. Dropping
-/// `ForwardOneFuture` at any point (unpolled, before Classic handoff, after
-/// Classic handoff, or after a caught poll panic) cancels any in-flight
-/// [`SendFuture`] via [`SendFuture::cancel`], resamples [`WallClock`] on normal
-/// cancellation (never re-invoking [`WallClock`] after a poll-side panic),
-/// settles [`Exposure::Uncertain`] via [`ForwardReport::AckLost`] (never
-/// retrying) and [`Exposure::NotExposed`] via [`RefusalCode::CANCELLED`], and
-/// releases the kernel ordinal once so zero slots strand.
+/// them onto `poll()`'s stack, so when a caller retains ownership of
+/// `ForwardOneFuture` and catches only a borrowed `poll()`, a panic inside
+/// [`SendFuture::poll`] defers inner teardown until `ForwardOneFuture` itself
+/// is dropped outside unwind (unlike an external executor that independently
+/// drops the future during unwind). Dropping `ForwardOneFuture` at any point
+/// (unpolled, before Classic handoff, after Classic handoff, after a caught
+/// poll panic, or during a caller unwind) cancels any in-flight [`SendFuture`]
+/// via [`SendFuture::cancel`], resamples [`WallClock`] on ordinary
+/// non-panicking cancellation (skipping [`WallClock`] both after a poll-side
+/// panic and during an active caller unwind when [`std::thread::panicking`] is
+/// `true`), settles [`Exposure::Uncertain`] via [`ForwardReport::AckLost`]
+/// (never retrying) and [`Exposure::NotExposed`] via
+/// [`RefusalCode::CANCELLED`], and releases the kernel ordinal once so zero
+/// slots strand.
 #[must_use = "futures do nothing unless polled or awaited"]
 pub struct ForwardOneFuture<
     'a,
@@ -1478,307 +1887,15 @@ impl<
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let active = match &mut this.body {
+        match &mut this.body {
             ForwardBody::Immediate(slot) => {
                 let result = slot.take().unwrap_or(Err(ShmToClassicError::Step(
                     ShmToClassicFault::UnexpectedKernelState,
                 )));
-                return Poll::Ready(result);
+                Poll::Ready(result)
             }
-            ForwardBody::Active(active) => active.as_mut(),
-        };
-
-        loop {
-            if active.settled || active.poll_panicked {
-                return Poll::Ready(Err(ShmToClassicError::Step(
-                    ShmToClassicFault::UnexpectedKernelState,
-                )));
-            }
-
-            match &active.phase {
-                ForwardPhase::Terminal => {
-                    return Poll::Ready(Err(ShmToClassicError::Step(
-                        ShmToClassicFault::UnexpectedKernelState,
-                    )));
-                }
-                ForwardPhase::ReadyToSubmit => {
-                    if active.attempts_done >= active.max_attempts {
-                        let cause = ForwardError::Failed {
-                            status: RefusalCode::INTERNAL,
-                        };
-                        let outcome = match discard_and_release_checked(
-                            this.kernel,
-                            active.route,
-                            active.ordinal,
-                            cause,
-                        ) {
-                            Ok(()) => Ok(ShmToClassicStep::Discarded {
-                                route: active.route,
-                                ordinal: active.ordinal,
-                                attempts: active.attempts_done,
-                                cause,
-                                ingress_release: active.ingress_release,
-                            }),
-                            Err(fault) => Err(ShmToClassicError::Step(fault)),
-                        };
-                        active.settled = true;
-                        active.phase = ForwardPhase::Terminal;
-                        return Poll::Ready(outcome);
-                    }
-
-                    // Latch `poll_panicked` before any external callback
-                    // (`WallClock`, message clone, `UTransport::send`) so an
-                    // unwind leaves this future terminal and settles once in
-                    // `ForwardOneFuture::drop` without re-calling `WallClock`.
-                    active.poll_panicked = true;
-                    // Resample wall clock at every submit start (after decode and on every retry).
-                    let submit_wall = sample_wall(this.wall_clock);
-                    match this.kernel.start_submit(
-                        active.route,
-                        active.ordinal,
-                        &active.carrier,
-                        submit_wall,
-                    ) {
-                        Err(err) => {
-                            active.settled = true;
-                            active.poll_panicked = false;
-                            active.phase = ForwardPhase::Terminal;
-                            return Poll::Ready(Err(ShmToClassicError::Step(
-                                ShmToClassicFault::Kernel(err),
-                            )));
-                        }
-                        Ok(SubmitStart::Discarded { cause }) => {
-                            let outcome =
-                                match release_checked(this.kernel, active.route, active.ordinal) {
-                                    Ok(()) => Ok(ShmToClassicStep::Discarded {
-                                        route: active.route,
-                                        ordinal: active.ordinal,
-                                        attempts: active.attempts_done,
-                                        cause,
-                                        ingress_release: active.ingress_release,
-                                    }),
-                                    Err(fault) => Err(ShmToClassicError::Step(fault)),
-                                };
-                            active.settled = true;
-                            active.poll_panicked = false;
-                            active.phase = ForwardPhase::Terminal;
-                            return Poll::Ready(outcome);
-                        }
-                        Ok(SubmitStart::Invoked { .. }) => {
-                            active.attempts_done = active.attempts_done.saturating_add(1);
-                            active.kernel_stage = KernelStage::Invoked;
-                            active.exposure = Exposure::NotExposed;
-                        }
-                    }
-
-                    let msg_to_send = active.message.clone();
-                    // Mark exposure uncertain right before calling external
-                    // `UTransport::send` so any unwind settles fail-closed via
-                    // `AckLost` with zero retry.
-                    active.exposure = Exposure::Uncertain;
-                    let send_fut = this.egress.send(msg_to_send);
-                    active.phase = ForwardPhase::InFlight {
-                        send_fut,
-                        submit_wall,
-                    };
-                    active.poll_panicked = false;
-                }
-                ForwardPhase::InFlight { .. } => {
-                    // Latch `poll_panicked` and conservative `Exposure::Uncertain`
-                    // before polling `send_fut` strictly IN PLACE via `&mut active.phase`.
-                    // Because `send_fut` is never moved onto `poll()`'s stack, a panic
-                    // inside `send_fut.poll(cx)` does not drop `send_fut` during `poll()`'s
-                    // unwind.
-                    active.poll_panicked = true;
-                    active.exposure = Exposure::Uncertain;
-
-                    let (send_res, submit_wall) = {
-                        let ForwardPhase::InFlight {
-                            send_fut,
-                            submit_wall,
-                        } = &mut active.phase
-                        else {
-                            active.poll_panicked = false;
-                            return Poll::Ready(Err(ShmToClassicError::Step(
-                                ShmToClassicFault::UnexpectedKernelState,
-                            )));
-                        };
-                        let submit_wall = *submit_wall;
-                        match Pin::new(send_fut).poll(cx) {
-                            Poll::Pending => {
-                                active.poll_panicked = false;
-                                return Poll::Pending;
-                            }
-                            Poll::Ready(res) => (res, submit_wall),
-                        }
-                    };
-
-                    match send_res {
-                        Ok(()) => {
-                            // A completed send is final under the submit-start
-                            // eligibility decision. Settle the kernel ordinal
-                            // FIRST (`active.settled = true`), then drop
-                            // `send_fut` outside unwind.
-                            let outcome = match this.kernel.finish_submit(
-                                active.route,
-                                active.ordinal,
-                                &active.carrier,
-                                ForwardReport::Success,
-                                submit_wall,
-                            ) {
-                                Ok(SubmitFinish::Forwarded) => Ok(ShmToClassicStep::Forwarded {
-                                    route: active.route,
-                                    ordinal: active.ordinal,
-                                    attempts: active.attempts_done,
-                                    payload_bytes: active.forwarded_len,
-                                    placement: active.placement,
-                                    ingress_release: active.ingress_release,
-                                }),
-                                Ok(SubmitFinish::Discarded { cause }) => {
-                                    match release_checked(this.kernel, active.route, active.ordinal)
-                                    {
-                                        Ok(()) => Ok(ShmToClassicStep::Discarded {
-                                            route: active.route,
-                                            ordinal: active.ordinal,
-                                            attempts: active.attempts_done,
-                                            cause,
-                                            ingress_release: active.ingress_release,
-                                        }),
-                                        Err(fault) => Err(ShmToClassicError::Step(fault)),
-                                    }
-                                }
-                                Ok(SubmitFinish::Retained) => {
-                                    let cause = ForwardError::Failed {
-                                        status: RefusalCode::INTERNAL,
-                                    };
-                                    let _ = discard_and_release_checked(
-                                        this.kernel,
-                                        active.route,
-                                        active.ordinal,
-                                        cause,
-                                    );
-                                    Err(ShmToClassicError::Step(
-                                        ShmToClassicFault::UnexpectedKernelState,
-                                    ))
-                                }
-                                Err(err) => {
-                                    Err(ShmToClassicError::Step(ShmToClassicFault::Kernel(err)))
-                                }
-                            };
-                            active.settled = true;
-                            let old_phase =
-                                std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
-                            drop(old_phase);
-                            active.poll_panicked = false;
-                            return Poll::Ready(outcome);
-                        }
-                        Err(commit_err) => {
-                            let (report, is_uncertain) = classify_classic_commit_error(&commit_err);
-                            active.exposure = commit_err.exposure();
-                            // Resample wall clock at every failed disposition
-                            // while `active.poll_panicked` remains `true` and
-                            // `send_fut` stays in place in `active.phase`.
-                            let finish_wall = sample_wall(this.wall_clock);
-
-                            if is_uncertain {
-                                let outcome = match settle_uncertain_checked(
-                                    this.kernel,
-                                    active.route,
-                                    active.ordinal,
-                                    &active.carrier,
-                                    finish_wall,
-                                ) {
-                                    Ok(cause) => Ok(ShmToClassicStep::UncertainSend {
-                                        route: active.route,
-                                        ordinal: active.ordinal,
-                                        attempts: active.attempts_done,
-                                        cause,
-                                        ingress_release: active.ingress_release,
-                                    }),
-                                    Err(fault) => Err(ShmToClassicError::Step(fault)),
-                                };
-                                active.settled = true;
-                                let old_phase =
-                                    std::mem::replace(&mut active.phase, ForwardPhase::Terminal);
-                                drop(old_phase);
-                                active.poll_panicked = false;
-                                return Poll::Ready(outcome);
-                            }
-
-                            match this.kernel.finish_submit(
-                                active.route,
-                                active.ordinal,
-                                &active.carrier,
-                                report,
-                                finish_wall,
-                            ) {
-                                Ok(SubmitFinish::Retained) => {
-                                    // Kernel returned the ordinal to parked
-                                    // pre-submit state; update custody fields
-                                    // before dropping the retryable `send_fut`
-                                    // outside unwind while `poll_panicked` stays
-                                    // armed.
-                                    active.kernel_stage = KernelStage::PreSubmit;
-                                    active.exposure = Exposure::NotExposed;
-                                    let old_phase = std::mem::replace(
-                                        &mut active.phase,
-                                        ForwardPhase::ReadyToSubmit,
-                                    );
-                                    drop(old_phase);
-                                    active.poll_panicked = false;
-                                }
-                                Ok(SubmitFinish::Discarded { cause }) => {
-                                    let outcome = match release_checked(
-                                        this.kernel,
-                                        active.route,
-                                        active.ordinal,
-                                    ) {
-                                        Ok(()) => Ok(ShmToClassicStep::Discarded {
-                                            route: active.route,
-                                            ordinal: active.ordinal,
-                                            attempts: active.attempts_done,
-                                            cause,
-                                            ingress_release: active.ingress_release,
-                                        }),
-                                        Err(fault) => Err(ShmToClassicError::Step(fault)),
-                                    };
-                                    active.settled = true;
-                                    let old_phase = std::mem::replace(
-                                        &mut active.phase,
-                                        ForwardPhase::Terminal,
-                                    );
-                                    drop(old_phase);
-                                    active.poll_panicked = false;
-                                    return Poll::Ready(outcome);
-                                }
-                                Ok(SubmitFinish::Forwarded) => {
-                                    active.settled = true;
-                                    let old_phase = std::mem::replace(
-                                        &mut active.phase,
-                                        ForwardPhase::Terminal,
-                                    );
-                                    drop(old_phase);
-                                    active.poll_panicked = false;
-                                    return Poll::Ready(Err(ShmToClassicError::Step(
-                                        ShmToClassicFault::UnexpectedKernelState,
-                                    )));
-                                }
-                                Err(err) => {
-                                    active.settled = true;
-                                    let old_phase = std::mem::replace(
-                                        &mut active.phase,
-                                        ForwardPhase::Terminal,
-                                    );
-                                    drop(old_phase);
-                                    active.poll_panicked = false;
-                                    return Poll::Ready(Err(ShmToClassicError::Step(
-                                        ShmToClassicFault::Kernel(err),
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                }
+            ForwardBody::Active(active) => {
+                poll_active_forward(this.kernel, this.egress, this.wall_clock, active, cx)
             }
         }
     }
@@ -1795,82 +1912,172 @@ impl<
 > Drop for ForwardOneFuture<'a, E, N, S, R, M, ENC>
 {
     fn drop(&mut self) {
-        let ForwardBody::Active(active) = &mut self.body else {
-            return;
-        };
-        if active.settled {
-            return;
+        if let ForwardBody::Active(active) = &mut self.body {
+            let _ = drop_active_forward(self.kernel, self.wall_clock, active);
+        }
+    }
+}
+
+struct DrainFuture<
+    'a,
+    I: Rx,
+    E: UTransport + ?Sized,
+    C: AttributesCodec + ?Sized,
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const ENC: usize,
+> {
+    kernel: &'a mut UStreamerKernel<N, S, R, M, ENC>,
+    egress: &'a E,
+    codec: &'a C,
+    ingress: &'a mut I,
+    binding: ShmToClassicBinding,
+    mark: DrainMark,
+    max_frames: usize,
+    wall_clock: Option<&'a dyn WallClock>,
+    validated: bool,
+    done: bool,
+    summary: ShmToClassicDrainSummary,
+    active: Option<Box<ActiveForward<'a>>>,
+}
+
+impl<
+    'a,
+    I: Rx,
+    E: UTransport + ?Sized,
+    C: AttributesCodec + ?Sized,
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const ENC: usize,
+> Future for DrainFuture<'a, I, E, C, N, S, R, M, ENC>
+{
+    type Output = Result<ShmToClassicDrainSummary, ShmToClassicDrainError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(Err(ShmToClassicDrainError {
+                summary: this.summary,
+                error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+            }));
         }
 
-        match active.kernel_stage {
-            KernelStage::PreSubmit => {
-                active.phase = ForwardPhase::Terminal;
-                let _ = discard_and_release_checked(
-                    self.kernel,
-                    active.route,
-                    active.ordinal,
-                    ForwardError::Failed {
-                        status: RefusalCode::CANCELLED,
-                    },
-                );
-                active.settled = true;
+        if !this.validated {
+            if let Err(fault) = validate_binding(this.kernel, this.binding) {
+                this.done = true;
+                return Poll::Ready(Err(ShmToClassicDrainError {
+                    summary: this.summary,
+                    error: ShmToClassicError::Step(fault),
+                }));
             }
-            KernelStage::Invoked => {
-                // Arm local unwind settlement guard FIRST (outermost on stack)
-                // with `active.exposure` (conservative `Exposure::Uncertain` if
-                // `send` was invoked; `Exposure::NotExposed` if panic occurred
-                // before `send` or after a `NotExposed` result) and `wall = None`
-                // on unwind so `WallClock` is never re-invoked after a panic.
-                let mut guard = DropSettleGuard::new(
-                    self.kernel,
-                    active.route,
-                    active.ordinal,
-                    &active.carrier,
-                    active.exposure,
-                );
-                let mut final_exposure = active.exposure;
+            this.validated = true;
+        }
 
-                if let ForwardPhase::InFlight { send_fut, .. } =
-                    std::mem::replace(&mut active.phase, ForwardPhase::Terminal)
-                {
-                    let observed = send_fut.cancel();
-                    if !active.poll_panicked {
-                        final_exposure = observed;
-                        guard.set_exposure(observed);
+        loop {
+            if let Some(active) = this.active.as_deref_mut() {
+                // Arm terminal latch across `poll_active_forward` while keeping
+                // `active` persistently stored in `this.active` (polled strictly
+                // in place, never moved onto `poll()`'s stack). Any panic leaves
+                // `DrainFuture` terminal and defers `SendFuture` teardown until
+                // `DrainFuture` itself is dropped.
+                this.done = true;
+                let step_res = match poll_active_forward(
+                    this.kernel,
+                    this.egress,
+                    this.wall_clock,
+                    active,
+                    cx,
+                ) {
+                    Poll::Pending => {
+                        this.done = false;
+                        return Poll::Pending;
                     }
-                }
-
-                let settle_wall = if active.poll_panicked {
-                    None
-                } else {
-                    sample_wall(self.wall_clock)
+                    Poll::Ready(res) => res,
                 };
-
-                guard.disarm();
-                drop(guard);
-
-                match final_exposure {
-                    Exposure::Uncertain => {
-                        let _ = settle_uncertain_checked(
-                            self.kernel,
-                            active.route,
-                            active.ordinal,
-                            &active.carrier,
-                            settle_wall,
-                        );
+                this.active = None;
+                match step_res {
+                    Ok(ShmToClassicStep::Empty) => {
+                        return Poll::Ready(Ok(this.summary));
                     }
-                    Exposure::NotExposed => {
-                        settle_cancelled_pre_exposure(
-                            self.kernel,
-                            active.route,
-                            active.ordinal,
-                            &active.carrier,
-                            settle_wall,
-                        );
+                    Ok(step) => {
+                        this.summary.record_step(&step);
+                        this.done = false;
+                    }
+                    Err(error) => {
+                        this.summary.record_error(&error);
+                        return Poll::Ready(Err(ShmToClassicDrainError {
+                            summary: this.summary,
+                            error,
+                        }));
                     }
                 }
-                active.settled = true;
             }
+
+            if this.summary.processed >= this.max_frames {
+                this.done = true;
+                return Poll::Ready(Ok(this.summary));
+            }
+
+            // Arm terminal latch across synchronous SHM ingress, clock, and
+            // codec preparation so any panic leaves `DrainFuture` terminal
+            // without re-invoking ingress, clock, or codec on repoll.
+            this.done = true;
+            match prepare_forward_one(
+                this.kernel,
+                this.ingress,
+                this.binding,
+                this.mark,
+                this.codec,
+                this.wall_clock,
+            ) {
+                ForwardBody::Immediate(Some(Ok(ShmToClassicStep::Empty))) => {
+                    return Poll::Ready(Ok(this.summary));
+                }
+                ForwardBody::Immediate(Some(Ok(step))) => {
+                    this.summary.record_step(&step);
+                    this.done = false;
+                }
+                ForwardBody::Immediate(Some(Err(error))) => {
+                    this.summary.record_error(&error);
+                    return Poll::Ready(Err(ShmToClassicDrainError {
+                        summary: this.summary,
+                        error,
+                    }));
+                }
+                ForwardBody::Immediate(None) => {
+                    return Poll::Ready(Err(ShmToClassicDrainError {
+                        summary: this.summary,
+                        error: ShmToClassicError::Step(ShmToClassicFault::UnexpectedKernelState),
+                    }));
+                }
+                ForwardBody::Active(active) => {
+                    this.active = Some(active);
+                    this.done = false;
+                }
+            }
+        }
+    }
+}
+
+impl<
+    'a,
+    I: Rx,
+    E: UTransport + ?Sized,
+    C: AttributesCodec + ?Sized,
+    const N: usize,
+    const S: usize,
+    const R: usize,
+    const M: usize,
+    const ENC: usize,
+> Drop for DrainFuture<'a, I, E, C, N, S, R, M, ENC>
+{
+    fn drop(&mut self) {
+        if let Some(active) = self.active.as_deref_mut() {
+            let _ = drop_active_forward(self.kernel, self.wall_clock, active);
         }
     }
 }
@@ -1975,9 +2182,11 @@ impl<
     /// worker before polling or awaiting the returned `Send` future.
     ///
     /// Resamples `wall_clock` at admission, at every submit start (after decode
-    /// and on retries), and at every failed disposition (including drop-time
-    /// cancellation). Dropping the returned future unpolled, before handoff, or
-    /// after handoff settles and releases the kernel slot cleanly.
+    /// and on retries), and at every failed disposition (including ordinary
+    /// non-panicking drop-time cancellation; skipped after a poll-side panic or
+    /// during an active caller unwind when [`std::thread::panicking`] is
+    /// `true`). Dropping the returned future unpolled, before handoff, or after
+    /// handoff settles and releases the kernel slot cleanly.
     pub fn forward_one<'a, I: Rx>(
         &'a mut self,
         ingress: &mut I,
@@ -1998,40 +2207,255 @@ impl<
     /// Forward up to `max_frames` ready SHM frames below `mark` onto the bound
     /// Classic [`UTransport`].
     ///
-    /// Each frame's SHM ingress lease is released synchronously before awaiting
-    /// Classic delivery. Resamples `wall_clock` for every drained frame and
-    /// every submit/failure event. Stops early on empty ingress or on the first
+    /// Binding validation runs lazily on first poll (even when
+    /// `max_frames == 0`). Each frame's SHM ingress lease is released
+    /// synchronously before polling Classic delivery. Resamples `wall_clock`
+    /// for every drained frame and every submit/failure event (including
+    /// ordinary non-panicking drop-time cancellation; skipped after a poll-side
+    /// panic or during an active caller unwind when [`std::thread::panicking`]
+    /// is `true`). Stops early on empty ingress or on the first
     /// [`ShmToClassicError`].
+    ///
+    /// The returned persistent-state future keeps any active frame and its
+    /// in-flight [`SendFuture`] in persistent future storage and polls it
+    /// strictly **in place** without awaiting a local child future on `poll()`'s
+    /// stack. When a caller retains ownership of the returned future and
+    /// catches only a borrowed `poll()`, a panic inside [`SendFuture::poll`]
+    /// defers inner teardown until the caller drops the future outside unwind
+    /// (unlike an external executor that independently destroys a future during
+    /// unwind). Any panic across ingress, codec, clock, send, poll, or
+    /// retryable teardown latches the drain future terminal so subsequent
+    /// repolls return [`ShmToClassicDrainError`] with
+    /// [`ShmToClassicFault::UnexpectedKernelState`] preserving partial counts
+    /// without re-invoking ingress/send/clock or double-settling.
     ///
     /// # Errors
     ///
     /// Returns [`ShmToClassicDrainError`] preserving partial settled counts
     /// alongside the stopping error.
-    pub async fn drain<I: Rx>(
-        &mut self,
-        ingress: &mut I,
+    pub fn drain<'a, I: Rx>(
+        &'a mut self,
+        ingress: &'a mut I,
         binding: &ShmToClassicBinding,
         mark: DrainMark,
         max_frames: usize,
-        wall_clock: Option<&dyn WallClock>,
-    ) -> Result<ShmToClassicDrainSummary, ShmToClassicDrainError> {
-        let mut summary = ShmToClassicDrainSummary::default();
-        if let Err(fault) = validate_binding(self.kernel, *binding) {
-            return Err(ShmToClassicDrainError {
-                summary,
-                error: ShmToClassicError::Step(fault),
-            });
+        wall_clock: Option<&'a dyn WallClock>,
+    ) -> impl Future<Output = Result<ShmToClassicDrainSummary, ShmToClassicDrainError>>
+    + use<'a, 'k, I, E, C, N, S, R, M, ENC> {
+        DrainFuture {
+            kernel: self.kernel,
+            egress: self.egress,
+            codec: self.codec,
+            ingress,
+            binding: *binding,
+            mark,
+            max_frames,
+            wall_clock,
+            validated: false,
+            done: false,
+            summary: ShmToClassicDrainSummary::default(),
+            active: None,
         }
-        while summary.processed < max_frames {
-            match self.forward_one(ingress, binding, mark, wall_clock).await {
-                Ok(ShmToClassicStep::Empty) => break,
-                Ok(step) => summary.record_step(&step),
-                Err(error) => {
-                    summary.record_error(&error);
-                    return Err(ShmToClassicDrainError { summary, error });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use up_core::{EncodingId, LeaseEvidence, TopicAddress, UAttributesRef, UUID, UUri};
+    use up_streamer_core::{
+        CarrierLeg, CoverageChange, EncodingFilter, OverflowStrategy, PayloadPolicy, QueuePolicy,
+        RetryCodes, RetryPolicy, RouteDescriptor, RouteLimits, RoutePath, ValidatedStreamerConfig,
+    };
+
+    struct CountingClock {
+        reads: AtomicUsize,
+    }
+
+    impl WallClock for CountingClock {
+        fn now_ms(&self) -> Option<u64> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Some(1_700_000_001_000)
+        }
+    }
+
+    fn make_active_invoked(
+        uncertain: bool,
+        poll_panicked: bool,
+    ) -> (UStreamerKernel<1, 1, 0, 0, 1>, ActiveForward<'static>) {
+        let src = UUri::local(0x123, 1, 1, 0x8001).expect("topic");
+        let mut cfg = ValidatedStreamerConfig::<1, 1, 0, 0, 1>::new();
+        cfg.add_route(RouteDescriptor {
+            id: 1,
+            source: src.clone(),
+            path: RoutePath {
+                ingress: CarrierLeg::Slot,
+                egress: CarrierLeg::Slot,
+                ingress_native: None,
+                egress_native: None,
+                loan_access: LoanAccess::Held,
+                output_layout: 0,
+            },
+            payload: PayloadPolicy {
+                declared_native: None,
+                encoding_filter: Some(EncodingFilter {
+                    filter: 1,
+                    accepted: [Some(1)],
+                }),
+            },
+            limits: RouteLimits {
+                max_payload: 64,
+                max_token: 0,
+                envelope_fields: 12,
+            },
+            retry: RetryPolicy {
+                retries: 0,
+                transient: RetryCodes::new(),
+                eligible: RetryCodes::new(),
+            },
+            queue: QueuePolicy {
+                retention: 0,
+                capacity: 1,
+                overflow: OverflowStrategy::Newest,
+            },
+            monitors: [],
+        })
+        .expect("route");
+        let mut kernel = UStreamerKernel::new(cfg);
+
+        let id = UUID::from_words((1_700_000_000_000u64 << 16) | 0x7000, 1u64 << 63);
+        let attrs_ref = UAttributesRef::publish(id, TopicAddress::new(&src).expect("topic"))
+            .expect("valid id")
+            .with_encoding(EncodingId(1));
+        let carrier = OpaqueCarrier::from_ingress(
+            &attrs_ref,
+            &src,
+            Some(2),
+            None,
+            LeaseEvidence {
+                payload_base: 1,
+                payload_align: 1,
+                extent: 2,
+                initialized_len: 2,
+                generation: 1,
+                access_class: LoanAccessClass::Held,
+            },
+            MetadataEvidence::reused(0, CoverageChange::Unchanged, ProtectionClaim::Unclaimed),
+        )
+        .expect("carrier");
+
+        let (route, ordinal, placement) =
+            match kernel.ingest(&carrier, QueueCapacity::Available, None) {
+                RouteAdmission::Admitted {
+                    route,
+                    ordinal,
+                    placement,
+                } => (route, ordinal, placement),
+                other => panic!("unexpected admission: {other:?}"),
+            };
+        assert!(matches!(
+            kernel.start_submit(route, ordinal, &carrier, None),
+            Ok(SubmitStart::Invoked { .. })
+        ));
+
+        let attrs = UAttributes::try_from(&attrs_ref).expect("attrs");
+        let message = UMessage::from_parts(attrs, Some(b"ok".to_vec())).expect("message");
+        let exposed = Arc::new(AtomicBool::new(uncertain));
+        let send_fut = SendFuture::new(Box::pin(std::future::pending()), exposed);
+
+        let active = ActiveForward {
+            route,
+            ordinal,
+            max_attempts: 1,
+            attempts_done: 1,
+            carrier,
+            placement,
+            message,
+            forwarded_len: Some(2),
+            ingress_release: ReleaseOutcome::ExclusiveScrubbed,
+            kernel_stage: KernelStage::Invoked,
+            settled: false,
+            poll_panicked,
+            exposure: Exposure::Uncertain,
+            phase: ForwardPhase::InFlight {
+                send_fut,
+                submit_wall: None,
+            },
+        };
+        (kernel, active)
+    }
+
+    #[test]
+    fn drop_active_forward_preserves_exact_exposure_witness_and_skips_clock_on_unwind() {
+        // 1. Caller unwind (`std::thread::panicking() == true`) with `!poll_panicked`:
+        //    preserves `NotExposed` vs `Uncertain` witness and performs 0 clock reads.
+        for (uncertain, expected) in [(false, Exposure::NotExposed), (true, Exposure::Uncertain)] {
+            let (mut kernel, mut active) = make_active_invoked(uncertain, false);
+            let clock = CountingClock {
+                reads: AtomicUsize::new(0),
+            };
+            let mut observed: Option<Exposure> = None;
+
+            struct RunOnUnwind<'a> {
+                kernel: &'a mut UStreamerKernel<1, 1, 0, 0, 1>,
+                clock: &'a CountingClock,
+                active: &'a mut ActiveForward<'static>,
+                observed: &'a mut Option<Exposure>,
+            }
+            impl Drop for RunOnUnwind<'_> {
+                fn drop(&mut self) {
+                    assert!(std::thread::panicking());
+                    *self.observed =
+                        drop_active_forward(self.kernel, Some(self.clock), self.active);
                 }
             }
+
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                let _guard = RunOnUnwind {
+                    kernel: &mut kernel,
+                    clock: &clock,
+                    active: &mut active,
+                    observed: &mut observed,
+                };
+                panic!("caller unwind");
+            }));
+            assert!(caught.is_err());
+            assert_eq!(observed, Some(expected));
+            assert_eq!(clock.reads.load(Ordering::SeqCst), 0);
+            assert_eq!(kernel.occupied(1), Ok(0));
+            assert_eq!(kernel.awaiting_release(1), Ok(0));
         }
-        Ok(summary)
+
+        // 2. Poll panic (`poll_panicked == true`) outside unwind:
+        //    keeps conservative `Exposure::Uncertain` even when witness reports `NotExposed`,
+        //    and performs 0 clock reads.
+        {
+            let (mut kernel, mut active) = make_active_invoked(false, true);
+            let clock = CountingClock {
+                reads: AtomicUsize::new(0),
+            };
+            let observed = drop_active_forward(&mut kernel, Some(&clock), &mut active);
+            assert_eq!(observed, Some(Exposure::Uncertain));
+            assert_eq!(clock.reads.load(Ordering::SeqCst), 0);
+            assert_eq!(kernel.occupied(1), Ok(0));
+            assert_eq!(kernel.awaiting_release(1), Ok(0));
+        }
+
+        // 3. Ordinary non-panicking cancellation (`!panicking && !poll_panicked`):
+        //    preserves `NotExposed` vs `Uncertain` witness and DOES read `WallClock` (1 read).
+        for (uncertain, expected) in [(false, Exposure::NotExposed), (true, Exposure::Uncertain)] {
+            let (mut kernel, mut active) = make_active_invoked(uncertain, false);
+            let clock = CountingClock {
+                reads: AtomicUsize::new(0),
+            };
+            let observed = drop_active_forward(&mut kernel, Some(&clock), &mut active);
+            assert_eq!(observed, Some(expected));
+            assert_eq!(clock.reads.load(Ordering::SeqCst), 1);
+            assert_eq!(kernel.occupied(1), Ok(0));
+            assert_eq!(kernel.awaiting_release(1), Ok(0));
+        }
     }
 }
