@@ -381,7 +381,7 @@ jobs:
           export_lean_path="${spec_dir}/.lake/build/lib/lean:${proj_lean_path}"
 
           export_ndjson="$tmp/export.ndjson"
-          LEAN_PATH="$export_lean_path" "$leanexport" "${mod_roots[@]}" -- "${decl_roots[@]}" >"$export_ndjson"
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" "${mod_roots[@]}" -- "${decl_roots[@]}" >"$export_ndjson"
 
           cat <<'EOF' >"$tmp/nanoda.json"
           {
@@ -423,10 +423,10 @@ jobs:
           )
           mapfile -t comp_thms < <(jq -r '.theorem_names[]' repo/proofs/comparator.json)
           mapfile -t comp_axioms < <(jq -r '.permitted_axioms[]' repo/proofs/comparator.json)
-          LEAN_PATH="$export_lean_path" "$leanexport" UpStreamerContract -- \
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpStreamerContract -- \
             "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
             >"$tmp/comparator-challenge.ndjson"
-          LEAN_PATH="$export_lean_path" "$leanexport" UpStreamerCoreAllProofs -- \
+          LEAN_ABORT_ON_PANIC=1 LEAN_PATH="$export_lean_path" "$leanexport" UpStreamerCoreAllProofs -- \
             "${comparator_builtins[@]}" "${comp_axioms[@]}" "${comp_thms[@]}" \
             >"$tmp/comparator-solution.ndjson"
           (
